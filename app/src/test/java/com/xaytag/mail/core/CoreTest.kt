@@ -60,6 +60,29 @@ class CoreTest {
         assertEquals("eva@x.de", m.person)
         assertEquals("Bob@x.de", mails[0].person)
     }
+    private val inbox = ListKey("a", Category.INBOX)
+    private val unread = ListKey("a", Category.UNREAD)
+    @Test fun readMailLeavesUnread() {
+        val m = mail(1, 1, "x@x.de", false)
+        assertEquals(listOf(m), mailsFor(mapOf(inbox to listOf(m)), unread))
+        assertEquals(emptyList<MailHeader>(), mailsFor(mapOf(inbox to listOf(m.copy(read = true)), unread to listOf(m)), unread))
+    }
+    @Test fun readOnOtherDevice() {
+        val a = mail(1, 1, "x@x.de", false); val b = mail(2, 2, "x@x.de", false)
+        val lists = mapOf(inbox to listOf(a, b))
+        assertEquals(listOf(b), mailsFor(mergeLoaded(lists, unread, listOf(b), complete = true), unread))
+        assertEquals(listOf(b, a), mailsFor(mergeLoaded(lists, unread, listOf(b), complete = false), unread))
+    }
+    @Test fun oldAnswerKeepsReadState() {
+        val m = mail(1, 1, "x@x.de", false); val c = ReadChanges()
+        c.begin(m.key, true)
+        assertEquals(true, c.apply(listOf(m), 100)[0].read)
+        c.done(m.key, 200)
+        assertEquals(true, c.apply(listOf(m), 100)[0].read)
+        assertEquals(false, c.apply(listOf(m), 300)[0].read)
+        c.failed(m.key)
+        assertEquals(false, c.apply(listOf(m), 100)[0].read)
+    }
     @Test fun reply() {
         assertEquals("Re: Hallo", replySubject("Hallo"))
         assertEquals("AW: Hallo", replySubject("AW: Hallo"))

@@ -22,7 +22,9 @@ import javax.mail.AuthenticationFailedException
 import javax.mail.FetchProfile
 import javax.mail.Flags
 import javax.mail.Folder
+import javax.mail.FolderNotFoundException
 import javax.mail.Message
+import javax.mail.MessagingException
 import javax.mail.Multipart
 import javax.mail.Part
 import javax.mail.Session
@@ -37,7 +39,7 @@ class MailService(private val accounts: AccountStore) {
     private val stores = ConcurrentHashMap<String, IMAPStore>()
     private val locks = ConcurrentHashMap<String, Any>()
     private val tokens = ConcurrentHashMap<String, Tokens>()
-    private val folderNames = ConcurrentHashMap<String, String>()
+    private val lastUsed = ConcurrentHashMap<String, Long>()
 
     init {
         // Android findet die Mailcap-Datei der Bibliothek nicht immer, also fest eintragen.
@@ -75,30 +77,43 @@ class MailService(private val accounts: AccountStore) {
         }
     }
 
-    /** Lädt die neuesten Mails einer Kategorie. Fehlt der Ordner auf dem Server, ist die Liste leer. */
-    fun headers(account: Account, category: Category, limit: Int): List<MailHeader> =
-        connected(account) { store ->
-            val source = folder(account, store, category.box) ?: return@connected emptyList()
-            source.use(write = false) { folder ->
-                val messages = if (category == Category.UNREAD) {
-                    // Auf dem Server suchen, damit auch alte ungelesene Mails auftauchen.
-                    folder.search(FlagTerm(Flags(Flags.Flag.SEEN), false)).toList().takeLast(limit).toTypedArray()
-                } else {
-                    val count = folder.messageCount
-                    if (count == 0) emptyArray() else folder.getMessages(maxOf(1, count - limit + 1), count)
-                }
-                if (messages.isEmpty()) emptyList() else read(account, category.box, folder, messages)
+    /**
+     * Lädt die neuesten Mails einer Kategorie. Fehlt der Ordner auf dem Server, ist die Liste leer.
+     * Von [known] wird nur der Gelesen-Status erneuert, Absender und Betreff holt die App nur für neue Mails.
+     * [background] nutzt eine eigene Verbindung, damit Vorladen nichts blockiert.
+     */
+    fun headers(
+        account: Account, category: Category, limit: Int, known: List<MailHeader>, background: Boolean,
+    ): List<MailHeader> = reading(account, if (background) BACKGROUND else MAIN) { store ->
+        val source = folder(account, store, category.box) ?: return@reading emptyList()
+        source.use(write = false) { folder ->
+            val messages = if (category == Category.UNREAD) {
+                // Auf dem Server suchen, damit auch alte ungelesene Mails auftauchen.
+                folder.search(FlagTerm(Flags(Flags.Flag.SEEN), false)).toList().takeLast(limit).toTypedArray()
+            } else {
+                val count = folder.messageCount
+                if (count == 0) emptyArray() else folder.getMessages(maxOf(1, count - limit + 1), count)
             }
+            if (messages.isEmpty()) emptyList() else read(account, category.box, folder, messages, known)
         }
+    }
 
-    private fun read(account: Account, box: Box, folder: IMAPFolder, messages: Array<Message>): List<MailHeader> {
+    private fun read(
+        account: Account, box: Box, folder: IMAPFolder, messages: Array<Message>, known: List<MailHeader>,
+    ): List<MailHeader> {
         folder.fetch(messages, FetchProfile().apply {
-            add(FetchProfile.Item.ENVELOPE)
             add(FetchProfile.Item.FLAGS)
             add(UIDFolder.FetchProfileItem.UID)
         })
         val validity = folder.uidValidity
-        return messages.filterNot { it.isSet(Flags.Flag.DELETED) }.map { message ->
+        val old = known.filter { it.uidValidity == validity && it.box == box }.associateBy { it.uid }
+        val alive = messages.filterNot { it.isSet(Flags.Flag.DELETED) }
+        val fresh = alive.filter { folder.getUID(it) !in old }
+        if (fresh.isNotEmpty()) {
+            folder.fetch(fresh.toTypedArray(), FetchProfile().apply { add(FetchProfile.Item.ENVELOPE) })
+        }
+        return alive.map { message ->
+            old[folder.getUID(message)]?.let { return@map it.copy(read = message.isSet(Flags.Flag.SEEN)) }
             val from = runCatching { message.from?.firstOrNull() as? InternetAddress }.getOrNull()
             val to = runCatching {
                 message.getRecipients(Message.RecipientType.TO)?.firstOrNull() as? InternetAddress
@@ -119,11 +134,16 @@ class MailService(private val accounts: AccountStore) {
         }.reversed()
     }
 
-    fun body(account: Account, mail: MailHeader): MailBody = open(account, mail.box, write = false) { folder ->
+    fun body(account: Account, mail: MailHeader): MailBody = reading(account, MAIN) { store ->
+        val source = folder(account, store, mail.box) ?: error("Folder not found")
+        source.use(write = false) { folder -> bodyOf(folder, mail) }
+    }
+
+    private fun bodyOf(folder: IMAPFolder, mail: MailHeader): MailBody {
         val message = find(folder, mail) as MimeMessage
         val content = Content()
         collect(message, content)
-        MailBody(
+        return MailBody(
             html = content.html,
             text = content.text,
             attachments = content.attachments,
@@ -204,19 +224,43 @@ class MailService(private val accounts: AccountStore) {
 
     fun forget(accountId: String) {
         tokens.remove(accountId)
-        folderNames.keys.removeAll { it.startsWith("$accountId/") }
-        stores.remove(accountId)?.let { runCatching { it.close() } }
+        listOf(MAIN, BACKGROUND).forEach { drop("$accountId/$it") }
     }
 
     // --- Verbindung ---
 
-    private fun <T> connected(account: Account, block: (IMAPStore) -> T): T =
-        synchronized(locks.computeIfAbsent(account.id) { Any() }) {
-            block(
-                stores[account.id]?.takeIf { it.isConnected }
-                    ?: openStore(account, credential(account)).also { stores[account.id] = it },
-            )
+    private fun <T> connected(account: Account, lane: String = MAIN, block: (IMAPStore) -> T): T {
+        val key = "${account.id}/$lane"
+        return synchronized(locks.computeIfAbsent(key) { Any() }) {
+            // isConnected fragt den Server. Kurz nach der letzten Nutzung sparen wir uns das.
+            val recent = System.currentTimeMillis() - (lastUsed[key] ?: 0) < RECENT_MS
+            val store = stores[key]?.takeIf { recent || it.isConnected }
+                ?: openStore(account, credential(account)).also { stores[key] = it }
+            block(store).also { lastUsed[key] = System.currentTimeMillis() }
         }
+    }
+
+    /** Wie [connected], versucht es aber einmal neu, wenn eine alte Verbindung inzwischen tot ist. Nur zum Lesen. */
+    private fun <T> reading(account: Account, lane: String, block: (IMAPStore) -> T): T {
+        val key = "${account.id}/$lane"
+        val reused = stores.containsKey(key)
+        return try {
+            connected(account, lane, block)
+        } catch (e: MessagingException) {
+            if (e is FolderNotFoundException) {
+                Box.entries.forEach { accounts.setFolderName(account.id, it, null) }
+            } else if (!reused || e is AuthenticationFailedException) {
+                throw e
+            }
+            drop(key)
+            connected(account, lane, block)
+        }
+    }
+
+    private fun drop(key: String) {
+        lastUsed.remove(key)
+        stores.remove(key)?.let { runCatching { it.close() } }
+    }
 
     private fun <T> open(account: Account, box: Box, write: Boolean, block: (IMAPFolder) -> T): T =
         connected(account) { store -> (folder(account, store, box) ?: error("Folder not found")).use(write, block) }
@@ -233,13 +277,12 @@ class MailService(private val accounts: AccountStore) {
     /** Findet den Ordner über seine Kennung, sonst über den Namen, und merkt sich das Ergebnis. */
     private fun folder(account: Account, store: IMAPStore, box: Box): IMAPFolder? {
         if (box == Box.INBOX) return store.getFolder("INBOX") as IMAPFolder
-        val key = "${account.id}/${box.name}"
-        folderNames[key]?.let { return store.getFolder(it) as IMAPFolder }
+        accounts.folderName(account.id, box)?.let { return store.getFolder(it) as IMAPFolder }
         val all = store.defaultFolder.list("*").filterIsInstance<IMAPFolder>()
         val found = box.attributes.firstNotNullOfOrNull { wanted ->
             all.firstOrNull { f -> f.attributes.any { it.equals(wanted, ignoreCase = true) } }
         } ?: box.names.firstNotNullOfOrNull { name -> all.firstOrNull { it.name.equals(name, ignoreCase = true) } }
-        return found?.also { folderNames[key] = it.fullName }
+        return found?.also { accounts.setFolderName(account.id, box, it.fullName) }
     }
 
     private fun openStore(account: Account, credential: String): IMAPStore {
@@ -256,13 +299,22 @@ class MailService(private val accounts: AccountStore) {
         val properties = Properties()
         properties["$p.ssl.checkserveridentity"] = "true"
         properties["$p.connectiontimeout"] = "15000"
-        properties["$p.timeout"] = "30000"
+        properties["$p.timeout"] = "20000"
         properties["$p.writetimeout"] = "30000"
         properties["$p.peek"] = "true"
         if (!ssl) {
             // Pflicht: ohne Verschlüsselung wird die Verbindung abgebrochen.
             properties["$p.starttls.enable"] = "true"
             properties["$p.starttls.required"] = "true"
+        }
+        if (base == "imap") {
+            // Verbindungen offen halten. Mit den Standardwerten meldet sich die Bibliothek ständig neu an.
+            properties["$p.connectionpoolsize"] = "3"
+            properties["$p.connectionpooltimeout"] = "300000"
+            properties["$p.separatestoreconnection"] = "true"
+            properties["$p.servertimeout"] = "$RECENT_MS"
+            // Texte in einem Stück laden statt in vielen kleinen Anfragen.
+            properties["$p.partialfetch"] = "false"
         }
         if (base == "smtp") {
             properties["$p.auth"] = "true"
@@ -317,6 +369,12 @@ class MailService(private val accounts: AccountStore) {
         runCatching { part.content as String }.getOrElse { part.inputStream.use { s -> s.readBytes().toString(Charsets.UTF_8) } }
 
     private fun readable(value: String): String = runCatching { MimeUtility.decodeText(value) }.getOrDefault(value)
+
+    private companion object {
+        const val MAIN = "main"
+        const val BACKGROUND = "background"
+        const val RECENT_MS = 30_000L
+    }
 
     /** Verhindert, dass Gerätename oder lokale IP in der Message-ID landen. */
     private class PrivateMessage(session: Session, private val domain: String) : MimeMessage(session) {

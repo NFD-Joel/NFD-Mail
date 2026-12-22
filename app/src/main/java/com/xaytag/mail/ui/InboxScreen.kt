@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -56,6 +57,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -74,6 +77,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private val unreadBlue = Color(0xFF1E88FF)
 
 private val accountColors = listOf(
     Color(0xFF2A9D8F), Color(0xFFE76F51), Color(0xFF5B7DB1), Color(0xFFE0A526), Color(0xFF9B5DA8), Color(0xFF6A994E),
@@ -159,7 +164,15 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
                                     right = swipeEffect(state.swipeRight, mail),
                                     left = swipeEffect(state.swipeLeft, mail),
                                     onSwipe = { viewModel.swipe(mail, it) },
-                                ) { MailRow(mail, colors[mail.accountId] ?: Color.Gray) { viewModel.open(mail) } }
+                                ) {
+                                    val account = state.accounts.firstOrNull { it.id == mail.accountId }
+                                        ?.takeIf { state.selected == null && state.accounts.size > 1 }
+                                    MailRow(
+                                        mail,
+                                        account?.let { chipName(it, state.accounts) },
+                                        colors[mail.accountId] ?: Color.Gray,
+                                    ) { viewModel.open(mail) }
+                                }
                                 HorizontalDivider(Modifier.padding(start = 34.dp), color = MaterialTheme.colorScheme.outlineVariant)
                             }
                         }
@@ -167,7 +180,7 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
                     item(key = "footer") {
                         Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                             if (sections.isEmpty()) {
-                                if (state.loading.isEmpty()) Text("No mails")
+                                Text(if (state.shownKeys.any { it in state.loading }) "Loading…" else "No mails")
                             } else {
                                 TextButton(onClick = { viewModel.loadMore() }) { Text("Load older") }
                             }
@@ -272,7 +285,7 @@ private fun chipName(account: Account, all: List<Account>): String =
     else account.email
 
 @Composable
-private fun Dot(color: Color) = Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+private fun Dot(color: Color, modifier: Modifier = Modifier) = Box(modifier.size(10.dp).clip(CircleShape).background(color))
 
 @Composable
 private fun SectionHeader(title: String, unread: Int, total: Int, open: Boolean, onClick: () -> Unit) {
@@ -292,13 +305,16 @@ private fun SectionHeader(title: String, unread: Int, total: Int, open: Boolean,
 }
 
 @Composable
-private fun MailRow(mail: MailHeader, color: Color, onClick: () -> Unit) {
+private fun MailRow(mail: MailHeader, accountName: String?, accountColor: Color, onClick: () -> Unit) {
     val weight = if (mail.read) FontWeight.Normal else FontWeight.Bold
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Dot(color)
+        // Blauer Punkt nur bei ungelesenen Mails. Der Platz bleibt frei, damit alles auf einer Linie steht.
+        Box(Modifier.size(10.dp)) {
+            if (!mail.read) Dot(unreadBlue, Modifier.semantics { contentDescription = "Unread" })
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row {
@@ -309,10 +325,20 @@ private fun MailRow(mail: MailHeader, color: Color, onClick: () -> Unit) {
                 Spacer(Modifier.width(8.dp))
                 Text(shortDate(mail.dateMillis), style = MaterialTheme.typography.labelMedium)
             }
-            Text(
-                mail.subject.ifBlank { "(No subject)" }, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    mail.subject.ifBlank { "(No subject)" }, Modifier.weight(1f), fontWeight = weight,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (accountName != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        accountName, Modifier.widthIn(max = 120.dp), color = accountColor, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
         }
     }
 }

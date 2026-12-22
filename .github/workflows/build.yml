@@ -43,5 +43,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk "NFD-Mail-0.2.${GITHUB_RUN_NUMBER}.apk"
-          gh release create "v0.2.${GITHUB_RUN_NUMBER}" "NFD-Mail-0.2.${GITHUB_RUN_NUMBER}.apk" --target "$GITHUB_SHA" --title "NFD Mail 0.2.${GITHUB_RUN_NUMBER}" --notes "Automatisch gebaut"
+          cp app/build/outputs/apk/release/app-release.apk "NFD-Mail-0.3.${GITHUB_RUN_NUMBER}.apk"
+          gh release create "v0.3.${GITHUB_RUN_NUMBER}" "NFD-Mail-0.3.${GITHUB_RUN_NUMBER}.apk" --target "$GITHUB_SHA" --title "NFD Mail 0.3.${GITHUB_RUN_NUMBER}" --notes "Automatisch gebaut"

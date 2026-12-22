@@ -8,13 +8,17 @@ import com.xaytag.mail.core.Auth
 import com.xaytag.mail.core.Box
 import com.xaytag.mail.core.Category
 import com.xaytag.mail.core.Draft
+import com.xaytag.mail.core.ListKey
 import com.xaytag.mail.core.MailBody
 import com.xaytag.mail.core.MailHeader
+import com.xaytag.mail.core.ReadChanges
 import com.xaytag.mail.core.SortMode
 import com.xaytag.mail.core.SwipeAction
 import com.xaytag.mail.core.SwipeEffect
 import com.xaytag.mail.core.cleanPassword
 import com.xaytag.mail.core.htmlToText
+import com.xaytag.mail.core.mailsFor
+import com.xaytag.mail.core.mergeLoaded
 import com.xaytag.mail.core.quote
 import com.xaytag.mail.core.replySubject
 import com.xaytag.mail.data.AccountStore
@@ -40,8 +44,6 @@ sealed interface Screen {
     data class Read(val mail: MailHeader) : Screen
     data class Compose(val from: Screen) : Screen
 }
-
-data class ListKey(val accountId: String, val category: Category)
 
 data class Undo(val mail: MailHeader, val to: Box)
 
@@ -69,13 +71,16 @@ data class UiState(
         get() = accounts.filter { selected == null || it.id == selected }.map { ListKey(it.id, category) }
 
     val visibleMails: List<MailHeader>
-        get() = shownKeys.flatMap { lists[it].orEmpty() }.filter { category != Category.UNREAD || !it.read }
+        get() = shownKeys.flatMap { mailsFor(lists, it) }
 
     fun unread(accountId: String): Int = lists[ListKey(accountId, Category.INBOX)].orEmpty().count { !it.read }
 }
 
 private const val UNIFIED = "alle"
 private const val PAGE = 50
+
+/** So lange gilt eine Kategorie beim Wechseln als aktuell. Herunterziehen lädt immer neu. */
+private const val FRESH_MS = 30_000L
 
 class MailViewModel(app: Application) : AndroidViewModel(app) {
     private val store = AccountStore(app)
@@ -84,6 +89,9 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Gerade verschobene Mails. Eine parallel laufende Aktualisierung soll sie nicht zurückbringen. */
     private val moved = mutableSetOf<String>()
+    private val readChanges = ReadChanges()
+    private val loadedAt = mutableMapOf<ListKey, Long>()
+    private val preloaded = mutableSetOf<String>()
     private var setupJob: Job? = null
 
     private val _state = MutableStateFlow(UiState())
@@ -93,25 +101,41 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         val accounts = store.accounts()
         _state.value = UiState(
             accounts = accounts,
-            lists = accounts.associate { ListKey(it.id, Category.INBOX) to store.cachedHeaders(it.id) },
+            lists = accounts.associate { ListKey(it.id, Category.INBOX) to store.cachedHeaders(ListKey(it.id, Category.INBOX)).orEmpty() },
             swipeRight = store.swipeRight(),
             swipeLeft = store.swipeLeft(),
             sort = store.sortMode(UNIFIED),
             screen = if (accounts.isEmpty()) Screen.AddAccount else Screen.Inbox,
         )
-        refresh()
+        viewModelScope.launch {
+            // Die übrigen Kategorien aus dem Speicher, damit sie beim Antippen sofort da sind.
+            val rest = io {
+                accounts.flatMap { a -> Category.entries.map { ListKey(a.id, it) } }
+                    .filter { it.category != Category.INBOX }
+                    .mapNotNull { key -> store.cachedHeaders(key)?.let { key to it } }
+            }
+            _state.update { s ->
+                s.copy(lists = rest.toMap().filterKeys { key -> s.accounts.any { it.id == key.accountId } } + s.lists)
+            }
+            refresh()
+        }
     }
 
     // --- Posteingang ---
 
     fun select(accountId: String?) {
         _state.update { it.copy(selected = accountId, sort = store.sortMode(accountId ?: UNIFIED)) }
-        state.value.let { s -> s.shownKeys.filter { it !in s.lists } }.forEach(::load)
+        loadStale()
     }
 
     fun show(category: Category) {
         _state.update { it.copy(category = category) }
-        refresh()
+        loadStale()
+    }
+
+    private fun loadStale() {
+        val now = System.currentTimeMillis()
+        state.value.shownKeys.filter { now - (loadedAt[it] ?: 0) > FRESH_MS }.forEach { load(it) }
     }
 
     fun sortBy(mode: SortMode) {
@@ -124,7 +148,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(swipeRight = right, swipeLeft = left) }
     }
 
-    fun refresh() = state.value.shownKeys.forEach(::load)
+    fun refresh() = state.value.shownKeys.forEach { load(it) }
 
     fun loadMore() = state.value.shownKeys.forEach {
         limits[it] = (limits[it] ?: PAGE) + PAGE
@@ -137,13 +161,8 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(loading = it.loading + key, errors = it.errors - key.accountId) }
         viewModelScope.launch {
             try {
-                val mails = io { service.headers(account, key.category, limits[key] ?: PAGE) }
-                    .filterNot { it.key in moved }
-                _state.update { s ->
-                    // Konto könnte inzwischen entfernt worden sein.
-                    if (s.accounts.none { it.id == key.accountId }) s else s.copy(lists = s.lists + (key to mails))
-                }
-                saveCache(key.accountId)
+                fetch(account, key, background = false)
+                preload(account)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -154,9 +173,45 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun saveCache(accountId: String) {
-        val inbox = state.value.lists[ListKey(accountId, Category.INBOX)] ?: return
-        io { store.cacheHeaders(accountId, inbox) }
+    private suspend fun fetch(account: Account, key: ListKey, background: Boolean) {
+        val started = System.currentTimeMillis()
+        val limit = limits[key] ?: PAGE
+        val known = state.value.lists.filterKeys { it.accountId == key.accountId && it.category.box == key.category.box }
+            .values.flatten()
+        val loaded = io { service.headers(account, key.category, limit, known, background) }
+        val mails = readChanges.apply(loaded, started).filterNot { it.key in moved }
+        _state.update { s ->
+            // Konto könnte inzwischen entfernt worden sein.
+            if (s.accounts.none { it.id == key.accountId }) s
+            else s.copy(lists = mergeLoaded(s.lists, key, mails, complete = loaded.size < limit))
+        }
+        loadedAt[key] = System.currentTimeMillis()
+        saveCache(key.accountId, key.category.box)
+    }
+
+    /** Lädt einmal pro Start die übrigen Kategorien im Hintergrund, eine nach der anderen. */
+    private fun preload(account: Account) {
+        if (!preloaded.add(account.id)) return
+        viewModelScope.launch {
+            for (category in Category.entries) {
+                val key = ListKey(account.id, category)
+                if (key in loadedAt || key in state.value.loading) continue
+                if (state.value.accounts.none { it.id == account.id }) return@launch
+                try {
+                    fetch(account, key, background = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Nur Vorladen: beim Antippen wird neu geladen und ein Fehler angezeigt.
+                }
+            }
+        }
+    }
+
+    /** Speichert die geladenen Listen eines Kontos, wahlweise nur die eines Ordners. */
+    private suspend fun saveCache(accountId: String, box: Box? = null) {
+        val lists = state.value.lists.filterKeys { it.accountId == accountId && (box == null || it.category.box == box) }
+        io { lists.forEach { (key, mails) -> store.cacheHeaders(key, mails) } }
     }
 
     // --- Lesen ---
@@ -167,8 +222,8 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         action(onError = { if ((state.value.screen as? Screen.Read)?.mail?.key == mail.key) back() }) {
             val body = io { service.body(account, mail) }
             _state.update { if ((it.screen as? Screen.Read)?.mail?.key == mail.key) it.copy(body = body) else it }
-            if (!mail.read) setRead(mail, true)
         }
+        if (!mail.read) setRead(mail, true)
     }
 
     fun markUnread(mail: MailHeader) {
@@ -188,8 +243,13 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             s.copy(lists = s.lists.mapValues { (_, list) -> list.map { if (it.key == mail.key) it.copy(read = value) else it } })
         }
         showAs(read)
-        action(onError = { showAs(!read) }) {
+        readChanges.begin(mail.key, read)
+        action(onError = {
+            readChanges.failed(mail.key)
+            showAs(!read)
+        }) {
             io { service.setRead(account, mail, read) }
+            readChanges.done(mail.key, System.currentTimeMillis())
             saveCache(account.id)
         }
     }

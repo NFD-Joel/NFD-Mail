@@ -5,6 +5,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.xaytag.mail.core.Account
+import com.xaytag.mail.core.Box
+import com.xaytag.mail.core.Category
+import com.xaytag.mail.core.ListKey
 import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.Provider
 import com.xaytag.mail.core.Security
@@ -40,8 +43,17 @@ class AccountStore(context: Context) {
     fun delete(id: String) {
         save(accounts().filterNot { it.id == id })
         secrets.edit().remove(id).commit()
-        cacheFile(id).delete()
+        val names = prefs.edit()
+        Box.entries.forEach { names.remove("folder:$id/${it.name}") }
+        names.commit()
+        Category.entries.forEach { cacheFile(ListKey(id, it)).delete() }
     }
+
+    /** Name des Ordners auf dem Server. Gespeichert, damit die App ihn nicht bei jedem Start suchen muss. */
+    fun folderName(id: String, box: Box): String? = prefs.getString("folder:$id/${box.name}", null)
+
+    fun setFolderName(id: String, box: Box, name: String?) =
+        prefs.edit().putString("folder:$id/${box.name}", name).apply()
 
     fun sortMode(view: String): SortMode =
         SortMode.entries.firstOrNull { it.name == prefs.getString("sort:$view", null) } ?: SortMode.DATE
@@ -86,28 +98,35 @@ class AccountStore(context: Context) {
         return generator.generateKey()
     }
 
-    private fun cacheFile(id: String) = File(cacheDir, "$id.json")
+    private fun cacheFile(key: ListKey) = File(
+        cacheDir,
+        if (key.category == Category.INBOX) "${key.accountId}.json" else "${key.accountId}-${key.category.name}.json",
+    )
 
-    fun cachedHeaders(id: String): List<MailHeader> = runCatching {
-        val array = JSONArray(cacheFile(id).readText())
+    @Synchronized
+    fun cachedHeaders(key: ListKey): List<MailHeader>? = runCatching {
+        val array = JSONArray(cacheFile(key).readText())
         (0 until array.length()).map { i ->
             val o = array.getJSONObject(i)
             MailHeader(
-                id, o.getLong("v"), o.getLong("u"), o.getString("n"), o.getString("f"),
+                key.accountId, o.getLong("v"), o.getLong("u"), o.getString("n"), o.getString("f"),
                 o.getString("s"), o.getLong("d"), o.getBoolean("r"),
+                key.category.box, o.optString("t"), o.optString("ta"),
             )
         }
-    }.getOrDefault(emptyList())
+    }.getOrNull()
 
-    fun cacheHeaders(id: String, mails: List<MailHeader>) {
+    @Synchronized
+    fun cacheHeaders(key: ListKey, mails: List<MailHeader>) {
         val array = JSONArray()
         mails.forEach {
             array.put(
                 JSONObject().put("v", it.uidValidity).put("u", it.uid).put("n", it.fromName).put("f", it.fromAddress)
-                    .put("s", it.subject).put("d", it.dateMillis).put("r", it.read),
+                    .put("s", it.subject).put("d", it.dateMillis).put("r", it.read)
+                    .put("t", it.toName).put("ta", it.toAddress),
             )
         }
-        cacheFile(id).writeText(array.toString())
+        cacheFile(key).writeText(array.toString())
     }
 
     private fun toJson(a: Account) = JSONObject()
