@@ -21,9 +21,8 @@ enum class Provider(
         Server("imap.mail.me.com", 993, Security.SSL),
         Server("smtp.mail.me.com", 587, Security.STARTTLS),
         Auth.PASSWORD, true,
-        "Nimm deine @icloud.com-Adresse, nicht die Apple-ID (falls die anders lautet). Als Passwort brauchst " +
-            "du ein app-spezifisches Passwort: account.apple.com > Anmeldung und Sicherheit. Die " +
-            "Zwei-Faktor-Authentifizierung muss dafür aktiv sein.",
+        "Use your @icloud.com address, not your Apple ID (if that is a different one). The password must be an " +
+            "app-specific password: account.apple.com > Sign-In and Security. Two-factor authentication has to be on.",
         "https://account.apple.com",
     ),
     GMAIL(
@@ -31,8 +30,7 @@ enum class Provider(
         Server("imap.gmail.com", 993, Security.SSL),
         Server("smtp.gmail.com", 587, Security.STARTTLS),
         Auth.PASSWORD, false,
-        "Du brauchst ein App-Passwort: myaccount.google.com/apppasswords. Die Bestätigung in zwei Schritten " +
-            "muss dafür aktiv sein.",
+        "You need an app password: myaccount.google.com/apppasswords. 2-Step Verification has to be on.",
         "https://myaccount.google.com/apppasswords",
     ),
     OUTLOOK(
@@ -40,15 +38,15 @@ enum class Provider(
         Server("outlook.office365.com", 993, Security.SSL),
         Server("smtp-mail.outlook.com", 587, Security.STARTTLS),
         Auth.MICROSOFT, false,
-        "Microsoft erlaubt nur OAuth. Du brauchst eine Client-ID (siehe README) und musst IMAP in den " +
-            "Outlook.com-Einstellungen einschalten.",
+        "Microsoft only allows OAuth. You need a client ID (see README) and have to turn on IMAP in the " +
+            "Outlook.com settings.",
     ),
     CUSTOM(
-        "Anderes",
+        "Other",
         Server("", 993, Security.SSL),
         Server("", 587, Security.STARTTLS),
         Auth.PASSWORD, true,
-        "Serverdaten bekommst du von deinem Mail-Anbieter.",
+        "Your mail provider can tell you the server details.",
     ),
 }
 
@@ -64,6 +62,28 @@ data class Account(
     val clientId: String = "",
 )
 
+/** Ordner auf dem Server. [attributes] sind die Kennungen nach RFC 6154, [names] die Ausweichnamen. */
+enum class Box(val label: String, val attributes: List<String>, val names: List<String>) {
+    INBOX("Inbox", emptyList(), listOf("INBOX")),
+    SENT("Sent", listOf("\\Sent"), listOf("Sent", "Sent Messages", "Sent Items", "Gesendet")),
+    DRAFTS("Drafts", listOf("\\Drafts"), listOf("Drafts", "Entwürfe")),
+    // Gmail hat kein eigenes Archiv, dort ist es "Alle Nachrichten".
+    ARCHIVE("Archive", listOf("\\Archive", "\\All"), listOf("Archive", "Archives", "Archiv")),
+    SPAM("Spam", listOf("\\Junk"), listOf("Junk", "Spam", "Junk Email", "Junk E-mail", "Bulk Mail")),
+    TRASH("Trash", listOf("\\Trash"), listOf("Trash", "Deleted Messages", "Deleted Items", "Deleted", "Papierkorb")),
+}
+
+/** Kategorien, die man im Posteingang auswählen kann. */
+enum class Category(val label: String, val box: Box) {
+    INBOX("Inbox", Box.INBOX),
+    UNREAD("Unread", Box.INBOX),
+    SENT("Sent", Box.SENT),
+    DRAFTS("Drafts", Box.DRAFTS),
+    ARCHIVE("Archive", Box.ARCHIVE),
+    SPAM("Spam", Box.SPAM),
+    TRASH("Trash", Box.TRASH),
+}
+
 data class MailHeader(
     val accountId: String,
     val uidValidity: Long,
@@ -73,8 +93,18 @@ data class MailHeader(
     val subject: String,
     val dateMillis: Long,
     val read: Boolean,
+    val box: Box = Box.INBOX,
+    val toName: String = "",
+    val toAddress: String = "",
 ) {
-    val key: String get() = "$accountId/$uidValidity/$uid"
+    val key: String get() = "$accountId/${box.name}/$uidValidity/$uid"
+
+    private val outgoing: Boolean get() = box == Box.SENT || box == Box.DRAFTS
+
+    /** Die andere Person: bei gesendeten Mails der Empfänger, sonst der Absender. */
+    val personAddress: String get() = if (outgoing) toAddress else fromAddress
+    val person: String
+        get() = (if (outgoing) toName else fromName).ifBlank { personAddress }.ifBlank { "Unknown" }
 }
 
 data class MailBody(

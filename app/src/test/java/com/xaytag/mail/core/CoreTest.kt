@@ -22,9 +22,9 @@ class CoreTest {
         arrange(mails, mode, listOf(account("b"), account("a")), today, ZoneOffset.UTC).map { s -> s.title to s.mails.map { it.uid } }
 
     @Test fun date() = assertEquals(
-        listOf("Heute" to listOf(2L), "Gestern" to listOf(3L), "Letzte 7 Tage" to listOf(1L), "Älter" to listOf(4L)), run(SortMode.DATE))
+        listOf("Today" to listOf(2L), "Yesterday" to listOf(3L), "Last 7 days" to listOf(1L), "Older" to listOf(4L)), run(SortMode.DATE))
     @Test fun unread() = assertEquals(
-        listOf("Ungelesen" to listOf(3L, 4L), "Gelesen" to listOf(2L, 1L)), run(SortMode.UNREAD))
+        listOf("Unread" to listOf(3L, 4L), "Read" to listOf(2L, 1L)), run(SortMode.UNREAD))
     @Test fun senderIgnoresCase() = assertEquals(
         listOf("eva@x.de" to listOf(2L, 4L), "bob@x.de" to listOf(3L, 1L)), run(SortMode.SENDER))
     @Test fun accountOrder() = assertEquals(
@@ -42,6 +42,23 @@ class CoreTest {
         assertEquals(false, looksWrong(Provider.ICLOUD, ""))
         assertEquals(true, looksWrong(Provider.ICLOUD, "MeinPasswort1"))
         assertEquals(false, looksWrong(Provider.CUSTOM, "MeinPasswort1"))
+    }
+    @Test fun swipeTogglesRead() {
+        val m = mails[0]
+        assertEquals(SwipeEffect.SetRead(false), swipeEffect(SwipeAction.TOGGLE_READ, m))
+        assertEquals(SwipeEffect.SetRead(true), swipeEffect(SwipeAction.TOGGLE_READ, m.copy(read = false)))
+        assertEquals(null, swipeEffect(SwipeAction.NONE, m))
+    }
+    @Test fun swipeMovesAndRestores() {
+        val m = mails[0]
+        assertEquals(SwipeEffect.Move(Box.TRASH), swipeEffect(SwipeAction.TRASH, m))
+        assertEquals(SwipeEffect.Move(Box.INBOX), swipeEffect(SwipeAction.TRASH, m.copy(box = Box.TRASH)))
+        assertEquals(SwipeEffect.Move(Box.ARCHIVE), swipeEffect(SwipeAction.ARCHIVE, m.copy(box = Box.TRASH)))
+    }
+    @Test fun sentShowsRecipient() {
+        val m = mails[0].copy(box = Box.SENT, toAddress = "eva@x.de")
+        assertEquals("eva@x.de", m.person)
+        assertEquals("Bob@x.de", mails[0].person)
     }
     @Test fun reply() {
         assertEquals("Re: Hallo", replySubject("Hallo"))

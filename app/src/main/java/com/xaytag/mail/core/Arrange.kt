@@ -5,10 +5,10 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 enum class SortMode(val label: String) {
-    DATE("Nach Datum"),
-    UNREAD("Ungelesene zuerst"),
-    SENDER("Nach Absender"),
-    ACCOUNT("Nach Konto"),
+    DATE("By date"),
+    UNREAD("Unread first"),
+    SENDER("By sender"),
+    ACCOUNT("By account"),
 }
 
 data class Section(val id: String, val title: String, val mails: List<MailHeader>) {
@@ -30,15 +30,15 @@ fun arrange(
             .map { (label, list) -> Section("d:$label", label, list) }
 
         SortMode.UNREAD -> listOf(
-            Section("u:0", "Ungelesen", sorted.filter { !it.read }),
-            Section("u:1", "Gelesen", sorted.filter { it.read }),
+            Section("u:0", "Unread", sorted.filter { !it.read }),
+            Section("u:1", "Read", sorted.filter { it.read }),
         ).filter { it.mails.isNotEmpty() }
 
         // groupBy behält die Reihenfolge: Absender mit der neuesten Mail stehen oben.
         SortMode.SENDER -> sorted
-            .groupBy { it.fromAddress.lowercase() }
+            .groupBy { it.personAddress.lowercase() }
             .map { (address, list) ->
-                Section("s:$address", list.first().fromName.ifBlank { address.ifBlank { "Unbekannt" } }, list)
+                Section("s:$address", list.first().person, list)
             }
 
         SortMode.ACCOUNT -> accounts.mapNotNull { account ->
@@ -50,18 +50,18 @@ fun arrange(
 }
 
 private fun dayLabel(day: LocalDate, today: LocalDate): String = when {
-    !day.isBefore(today) -> "Heute"
-    day == today.minusDays(1) -> "Gestern"
-    day.isAfter(today.minusDays(7)) -> "Letzte 7 Tage"
-    day.isAfter(today.minusDays(30)) -> "Letzte 30 Tage"
-    else -> "Älter"
+    !day.isBefore(today) -> "Today"
+    day == today.minusDays(1) -> "Yesterday"
+    day.isAfter(today.minusDays(7)) -> "Last 7 days"
+    day.isAfter(today.minusDays(30)) -> "Last 30 days"
+    else -> "Older"
 }
 
 fun replySubject(subject: String): String =
     if (Regex("^(re|aw)\\s*:", RegexOption.IGNORE_CASE).containsMatchIn(subject.trim())) subject else "Re: $subject"
 
 fun quote(text: String, from: String): String =
-    "\n\n$from schrieb:\n" + text.trim().lines().joinToString("\n") { "> $it" }
+    "\n\n$from wrote:\n" + text.trim().lines().joinToString("\n") { "> $it" }
 
 /** Grobe Textfassung einer HTML-Mail, nur fürs Zitieren. */
 fun htmlToText(html: String): String = html

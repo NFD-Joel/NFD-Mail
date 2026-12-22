@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +23,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -51,22 +54,23 @@ import com.xaytag.mail.core.Auth
 import com.xaytag.mail.core.Provider
 import com.xaytag.mail.core.Security
 import com.xaytag.mail.core.Server
+import com.xaytag.mail.core.SwipeAction
 import com.xaytag.mail.core.looksWrong
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AccountsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHostState) {
+fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHostState) {
     var removing by remember { mutableStateOf<Account?>(null) }
     var editing by remember { mutableStateOf<Account?>(null) }
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Konten") },
+                title = { Text("Settings") },
                 navigationIcon = { BackButton { viewModel.back() } },
                 actions = {
                     IconButton(onClick = { viewModel.show(Screen.AddAccount) }) {
-                        Icon(Icons.Filled.Add, contentDescription = "Konto hinzufügen")
+                        Icon(Icons.Filled.Add, contentDescription = "Add account")
                     }
                 },
             )
@@ -74,15 +78,19 @@ fun AccountsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
+            Heading("Swipe gestures")
+            SwipePicker("Swipe right", state.swipeRight) { viewModel.setSwipes(it, state.swipeLeft) }
+            SwipePicker("Swipe left", state.swipeLeft) { viewModel.setSwipes(state.swipeRight, it) }
+            Heading("Accounts")
             state.accounts.forEach { account ->
                 val canEdit = account.provider.auth == Auth.PASSWORD
                 ListItem(
                     modifier = Modifier.clickable(enabled = canEdit) { editing = account },
                     headlineContent = { Text(account.email) },
-                    supportingContent = { Text(account.provider.label + if (canEdit) ", antippen für neues Passwort" else "") },
+                    supportingContent = { Text(account.provider.label + if (canEdit) ", tap to change password" else "") },
                     trailingContent = {
                         IconButton(onClick = { removing = account }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Konto entfernen")
+                            Icon(Icons.Filled.Delete, contentDescription = "Remove account")
                         }
                     },
                 )
@@ -93,7 +101,7 @@ fun AccountsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
         var password by remember(account.id) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { editing = null },
-            title = { Text("Neues Passwort") },
+            title = { Text("New password") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(account.email)
@@ -104,23 +112,23 @@ fun AccountsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
                 TextButton(enabled = password.isNotBlank() && !state.busy, onClick = {
                     viewModel.changePassword(account, password)
                     editing = null
-                }) { Text("Prüfen und speichern") }
+                }) { Text("Check and save") }
             },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("Abbrechen") } },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel") } },
         )
     }
     removing?.let { account ->
         AlertDialog(
             onDismissRequest = { removing = null },
-            title = { Text("Konto entfernen?") },
-            text = { Text("${account.email} wird nur aus der App entfernt. Auf dem Server ändert sich nichts.") },
+            title = { Text("Remove account?") },
+            text = { Text("${account.email} will only be removed from this app. Nothing changes on the server.") },
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.removeAccount(account)
                     removing = null
-                }) { Text("Entfernen") }
+                }) { Text("Remove") }
             },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text("Abbrechen") } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
         )
     }
 }
@@ -148,7 +156,7 @@ fun AddAccountScreen(state: UiState, viewModel: MailViewModel, snackbar: Snackba
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Konto hinzufügen") },
+                title = { Text("Add account") },
                 navigationIcon = { if (state.accounts.isNotEmpty()) BackButton { viewModel.back() } },
             )
         },
@@ -164,18 +172,18 @@ fun AddAccountScreen(state: UiState, viewModel: MailViewModel, snackbar: Snackba
                 }
             }
             Text(provider.hint, style = MaterialTheme.typography.bodyMedium)
-            Field("Dein Name (sehen Empfänger)", name) { name = it }
-            Field("E-Mail-Adresse", email, KeyboardType.Email) { email = it }
+            Field("Your name (shown to recipients)", name) { name = it }
+            Field("Email address", email, KeyboardType.Email) { email = it }
             if (!microsoft) {
-                Field("Benutzername (nur falls abweichend)", login, KeyboardType.Email) { login = it }
+                Field("User name (only if different)", login, KeyboardType.Email) { login = it }
                 PasswordField(provider, password) { password = it }
             } else {
-                Field("Client-ID", clientId) { clientId = it }
+                Field("Client ID", clientId) { clientId = it }
             }
             if (custom) {
                 ServerFields("IMAP", imapHost, { imapHost = it }, imapPort, { imapPort = it })
                 ServerFields("SMTP", smtpHost, { smtpHost = it }, smtpPort, { smtpPort = it })
-                Text("Port 993 und 465 nutzen SSL, alle anderen STARTTLS.", style = MaterialTheme.typography.bodySmall)
+                Text("Ports 993 and 465 use SSL, all others STARTTLS.", style = MaterialTheme.typography.bodySmall)
             }
             state.deviceCode?.let { DeviceCodeCard(it.userCode, it.url) }
             Button(
@@ -197,7 +205,7 @@ fun AddAccountScreen(state: UiState, viewModel: MailViewModel, snackbar: Snackba
                         password,
                     )
                 },
-            ) { Text(if (state.busy) "Prüfe…" else if (microsoft) "Anmelden" else "Prüfen und speichern") }
+            ) { Text(if (state.busy) "Checking…" else if (microsoft) "Sign in" else "Check and save") }
         }
     }
 }
@@ -208,15 +216,41 @@ private fun server(host: String, port: String): Server {
 }
 
 @Composable
+private fun Heading(text: String) = Text(
+    text, Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
+    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
+)
+
+@Composable
+private fun SwipePicker(title: String, current: SwipeAction, onPick: (SwipeAction) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        ListItem(
+            modifier = Modifier.clickable { open = true },
+            headlineContent = { Text(title) },
+            supportingContent = { Text(current.label) },
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            SwipeAction.entries.forEach { action ->
+                DropdownMenuItem(text = { Text(action.label) }, onClick = {
+                    onPick(action)
+                    open = false
+                })
+            }
+        }
+    }
+}
+
+@Composable
 private fun DeviceCodeCard(code: String, url: String) {
     val context = LocalContext.current
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Diesen Code auf der Microsoft-Seite eingeben:")
+            Text("Enter this code on the Microsoft page:")
             SelectionContainer { Text(code, style = MaterialTheme.typography.headlineMedium) }
             Button(onClick = {
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            }) { Text("Seite öffnen") }
+            }) { Text("Open page") }
         }
     }
 }
@@ -227,17 +261,17 @@ private fun PasswordField(provider: Provider, value: String, onChange: (String) 
     Column {
         OutlinedTextField(
             value, onChange, Modifier.fillMaxWidth(),
-            label = { Text(if (provider == Provider.CUSTOM) "Passwort" else "App-Passwort") }, singleLine = true,
+            label = { Text(if (provider == Provider.CUSTOM) "Password" else "App password") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             supportingText = if (looksWrong(provider, value)) {
-                { Text("Apple-App-Passwörter sehen so aus: xxxx-xxxx-xxxx-xxxx") }
+                { Text("Apple app passwords look like this: xxxx-xxxx-xxxx-xxxx") }
             } else null,
         )
         provider.passwordUrl?.let { url ->
             TextButton(onClick = {
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            }) { Text("App-Passwort erstellen") }
+            }) { Text("Create app password") }
         }
     }
 }
@@ -253,7 +287,7 @@ private fun Field(label: String, value: String, type: KeyboardType = KeyboardTyp
 @Composable
 private fun ServerFields(label: String, host: String, onHost: (String) -> Unit, port: String, onPort: (String) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(host, onHost, Modifier.weight(1f), label = { Text("$label-Server") }, singleLine = true)
+        OutlinedTextField(host, onHost, Modifier.weight(1f), label = { Text("$label server") }, singleLine = true)
         OutlinedTextField(
             port, onPort, Modifier.width(96.dp), label = { Text("Port") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

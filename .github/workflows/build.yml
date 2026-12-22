@@ -1,7 +1,7 @@
 name: APK bauen
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   workflow_dispatch:
 permissions:
   contents: write
@@ -34,9 +34,14 @@ jobs:
           if grep "^uses-permission" permissions.txt | grep -vE "android.permission.INTERNET|com.xaytag.mail.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"; then
             echo "Eine Bibliothek hat eine unerwartete Berechtigung eingebaut"; exit 1
           fi
+      # Ohne festen Schlüssel wäre jede Version anders signiert und Obtainium könnte nicht aktualisieren.
+      - name: Hinweis, wenn der Schlüssel fehlt
+        if: github.ref == 'refs/heads/main' && env.KEYSTORE_B64 == ''
+        run: echo "::warning::Kein Release erstellt. KEYSTORE_B64 und KEYSTORE_PASSWORD fehlen unter Settings > Secrets (siehe README)."
       - name: Als Release veröffentlichen
+        if: github.ref == 'refs/heads/main' && env.KEYSTORE_B64 != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk "NFD-Mail-0.1.${GITHUB_RUN_NUMBER}.apk"
-          gh release create "v0.1.${GITHUB_RUN_NUMBER}" "NFD-Mail-0.1.${GITHUB_RUN_NUMBER}.apk" --target "$GITHUB_SHA" --title "NFD Mail 0.1.${GITHUB_RUN_NUMBER}" --notes "Automatisch gebaut"
+          cp app/build/outputs/apk/release/app-release.apk "NFD-Mail-0.2.${GITHUB_RUN_NUMBER}.apk"
+          gh release create "v0.2.${GITHUB_RUN_NUMBER}" "NFD-Mail-0.2.${GITHUB_RUN_NUMBER}.apk" --target "$GITHUB_SHA" --title "NFD Mail 0.2.${GITHUB_RUN_NUMBER}" --notes "Automatisch gebaut"

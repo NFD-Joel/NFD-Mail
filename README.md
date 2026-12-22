@@ -2,42 +2,53 @@
 
 Mail-Client für Android/GrapheneOS (ab Android 10). Keine Google-Dienste, kein Tracking, kein eigener Server.
 
-**Stand:** 0.1, frühe Testversion.
+**Stand:** 0.2, frühe Testversion.
 
 - Gemeinsamer Posteingang und ein eigener pro Konto
 - Sortierung nach Datum, Ungelesen, Absender oder Konto
 - iCloud, Gmail, Outlook/Hotmail und jedes andere IMAP-Konto
+- Ordner pro Konto: Inbox, Unread, Sent, Drafts, Archive, Spam, Trash
+- Wischgesten, frei wählbar unter Settings
 - Passwörter verschlüsselt mit dem Android Keystore, externe Bilder blockiert
 
-## Installieren
+## Installieren und aktualisieren
 
-APK unter **Releases** herunterladen und öffnen. Jeder Push auf `main` baut automatisch eine neue Version.
+[Obtainium](https://github.com/ImranR98/Obtainium) installieren, dort "Add App" wählen und diese Adresse eintragen:
 
-## Eigener Signaturschlüssel (vor der ersten Installation empfohlen)
+```
+https://github.com/NFD-Joel/NFD-Mail
+```
 
-Ohne eigenen Schlüssel ist jeder Build anders signiert. Android lehnt Updates dann ab, und du müsstest die App
-vorher deinstallieren.
+Obtainium meldet danach jede neue Version. Ohne Obtainium: APK unter **Releases** herunterladen.
+Jeder Push auf `main` baut eine neue Version, sobald der Signaturschlüssel hinterlegt ist.
+
+## Signaturschlüssel (einmalig, nötig für Releases)
+
+Android nimmt Updates nur an, wenn sie mit demselben Schlüssel signiert sind. Ohne hinterlegten Schlüssel baut und
+testet GitHub nur, veröffentlicht aber kein Release.
 
 ```bash
-keytool -genkeypair -keystore ~/nfdmail.jks -storetype PKCS12 -alias nfdmail -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=NFD Mail"
-base64 -w0 ~/nfdmail.jks
+PW=$(openssl rand -hex 24)
+keytool -genkeypair -keystore ~/nfdmail.jks -storetype PKCS12 -alias nfdmail -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=NFD Mail" -storepass "$PW"
+echo "KEYSTORE_PASSWORD:"; echo "$PW"
+echo "KEYSTORE_B64:"; base64 -w0 ~/nfdmail.jks; echo
 ```
 
 Im Repo unter Settings > Secrets and variables > Actions anlegen:
 
-- `KEYSTORE_B64`: Ausgabe des zweiten Befehls
-- `KEYSTORE_PASSWORD`: das vergebene Passwort
+- `KEYSTORE_B64`: der lange Block
+- `KEYSTORE_PASSWORD`: das ausgegebene Passwort
 
-`nfdmail.jks` sichern und nie ins Repo legen. Danach unter Actions > "APK bauen" neu starten.
+`nfdmail.jks` und das Passwort sichern und nie ins Repo legen. Danach unter Actions > "APK bauen" neu starten.
 
 ## Konten
 
 **iCloud:** Als Adresse die @icloud.com-Adresse nehmen, nicht die Apple-ID (falls die z. B. auf Gmail lautet).
 App-spezifisches Passwort auf account.apple.com unter "Anmeldung und Sicherheit" erzeugen. Bei iCloud mit eigener
-Domain die @icloud.com-Adresse ins Feld "Benutzername" eintragen.
+Domain die @icloud.com-Adresse ins Feld "User name" eintragen.
 
 Ändert man das Passwort des Apple Accounts, widerruft Apple alle App-Passwörter. Dann ein neues erstellen und in der
-App unter Konten das Konto antippen.
+App unter Settings das Konto antippen.
 
 **Gmail:** App-Passwort auf myaccount.google.com/apppasswords erzeugen (Bestätigung in zwei Schritten nötig).
 
@@ -49,7 +60,7 @@ App unter Konten das Konto antippen.
 4. Unter Authentifizierung "Öffentliche Clientflows zulassen" auf Ja.
 5. "Anwendungs-ID (Client)" kopieren und in der App eintragen.
 
-**Anderes:** Serverdaten vom Anbieter. Unverschlüsselte Verbindungen lehnt die App ab.
+**Other:** Serverdaten vom Anbieter. Unverschlüsselte Verbindungen lehnt die App ab.
 
 ## GrapheneOS
 
@@ -70,4 +81,4 @@ App unter Konten das Konto antippen.
 
 ## Noch nicht drin
 
-Push, Anhänge öffnen und senden, Suche, andere Ordner als der Posteingang, Weiterleiten.
+Push, Anhänge öffnen und senden, Suche, Weiterleiten, endgültiges Löschen.

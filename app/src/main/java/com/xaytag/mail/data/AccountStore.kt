@@ -10,6 +10,7 @@ import com.xaytag.mail.core.Provider
 import com.xaytag.mail.core.Security
 import com.xaytag.mail.core.Server
 import com.xaytag.mail.core.SortMode
+import com.xaytag.mail.core.SwipeAction
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -47,8 +48,17 @@ class AccountStore(context: Context) {
 
     fun setSortMode(view: String, mode: SortMode) = prefs.edit().putString("sort:$view", mode.name).apply()
 
+    fun swipeRight() = swipe("swipeRight", SwipeAction.TOGGLE_READ)
+    fun swipeLeft() = swipe("swipeLeft", SwipeAction.TRASH)
+
+    fun setSwipes(right: SwipeAction, left: SwipeAction) =
+        prefs.edit().putString("swipeRight", right.name).putString("swipeLeft", left.name).apply()
+
+    private fun swipe(key: String, default: SwipeAction): SwipeAction =
+        SwipeAction.entries.firstOrNull { it.name == prefs.getString(key, null) } ?: default
+
     fun secret(id: String): String {
-        val raw = Base64.decode(secrets.getString(id, null) ?: error("Kein Passwort gespeichert"), Base64.NO_WRAP)
+        val raw = Base64.decode(secrets.getString(id, null) ?: error("No password saved"), Base64.NO_WRAP)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, raw, 0, IV_SIZE))
         return String(cipher.doFinal(raw, IV_SIZE, raw.size - IV_SIZE), Charsets.UTF_8)

@@ -5,10 +5,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.xaytag.mail.core.Account
 import com.xaytag.mail.core.Auth
+import com.xaytag.mail.core.Box
+import com.xaytag.mail.core.Category
 import com.xaytag.mail.core.Draft
 import com.xaytag.mail.core.MailBody
 import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.SortMode
+import com.xaytag.mail.core.SwipeAction
+import com.xaytag.mail.core.SwipeEffect
 import com.xaytag.mail.core.cleanPassword
 import com.xaytag.mail.core.htmlToText
 import com.xaytag.mail.core.quote
@@ -37,23 +41,37 @@ sealed interface Screen {
     data class Compose(val from: Screen) : Screen
 }
 
+data class ListKey(val accountId: String, val category: Category)
+
+data class Undo(val mail: MailHeader, val to: Box)
+
+data class Notice(val text: String, val undo: Undo? = null)
+
 data class UiState(
     val accounts: List<Account> = emptyList(),
-    val mails: Map<String, List<MailHeader>> = emptyMap(),
-    /** null = gemeinsamer Posteingang */
+    val lists: Map<ListKey, List<MailHeader>> = emptyMap(),
+    /** null = alle Konten */
     val selected: String? = null,
+    val category: Category = Category.INBOX,
     val sort: SortMode = SortMode.DATE,
-    val loading: Set<String> = emptySet(),
+    val swipeRight: SwipeAction = SwipeAction.TOGGLE_READ,
+    val swipeLeft: SwipeAction = SwipeAction.TRASH,
+    val loading: Set<ListKey> = emptySet(),
     val errors: Map<String, String> = emptyMap(),
     val screen: Screen = Screen.Inbox,
     val body: MailBody? = null,
     val draft: Draft? = null,
     val busy: Boolean = false,
     val deviceCode: DeviceCode? = null,
-    val message: String? = null,
+    val notice: Notice? = null,
 ) {
+    val shownKeys: List<ListKey>
+        get() = accounts.filter { selected == null || it.id == selected }.map { ListKey(it.id, category) }
+
     val visibleMails: List<MailHeader>
-        get() = if (selected == null) mails.values.flatten() else mails[selected].orEmpty()
+        get() = shownKeys.flatMap { lists[it].orEmpty() }.filter { category != Category.UNREAD || !it.read }
+
+    fun unread(accountId: String): Int = lists[ListKey(accountId, Category.INBOX)].orEmpty().count { !it.read }
 }
 
 private const val UNIFIED = "alle"
@@ -62,7 +80,10 @@ private const val PAGE = 50
 class MailViewModel(app: Application) : AndroidViewModel(app) {
     private val store = AccountStore(app)
     private val service = MailService(store)
-    private val limits = mutableMapOf<String, Int>()
+    private val limits = mutableMapOf<ListKey, Int>()
+
+    /** Gerade verschobene Mails. Eine parallel laufende Aktualisierung soll sie nicht zurückbringen. */
+    private val moved = mutableSetOf<String>()
     private var setupJob: Job? = null
 
     private val _state = MutableStateFlow(UiState())
@@ -72,7 +93,9 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         val accounts = store.accounts()
         _state.value = UiState(
             accounts = accounts,
-            mails = accounts.associate { it.id to store.cachedHeaders(it.id) },
+            lists = accounts.associate { ListKey(it.id, Category.INBOX) to store.cachedHeaders(it.id) },
+            swipeRight = store.swipeRight(),
+            swipeLeft = store.swipeLeft(),
             sort = store.sortMode(UNIFIED),
             screen = if (accounts.isEmpty()) Screen.AddAccount else Screen.Inbox,
         )
@@ -81,47 +104,59 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     // --- Posteingang ---
 
-    fun select(accountId: String?) =
+    fun select(accountId: String?) {
         _state.update { it.copy(selected = accountId, sort = store.sortMode(accountId ?: UNIFIED)) }
+        state.value.let { s -> s.shownKeys.filter { it !in s.lists } }.forEach(::load)
+    }
+
+    fun show(category: Category) {
+        _state.update { it.copy(category = category) }
+        refresh()
+    }
 
     fun sortBy(mode: SortMode) {
         store.setSortMode(state.value.selected ?: UNIFIED, mode)
         _state.update { it.copy(sort = mode) }
     }
 
-    fun refresh() = shownAccounts().forEach(::load)
+    fun setSwipes(right: SwipeAction, left: SwipeAction) {
+        store.setSwipes(right, left)
+        _state.update { it.copy(swipeRight = right, swipeLeft = left) }
+    }
 
-    fun loadMore() = shownAccounts().forEach {
-        limits[it.id] = (limits[it.id] ?: PAGE) + PAGE
+    fun refresh() = state.value.shownKeys.forEach(::load)
+
+    fun loadMore() = state.value.shownKeys.forEach {
+        limits[it] = (limits[it] ?: PAGE) + PAGE
         load(it)
     }
 
-    private fun shownAccounts() = state.value.let { s -> s.accounts.filter { s.selected == null || it.id == s.selected } }
-
-    private fun load(account: Account) {
-        if (account.id in state.value.loading) return
-        _state.update { it.copy(loading = it.loading + account.id, errors = it.errors - account.id) }
+    private fun load(key: ListKey) {
+        val account = account(key.accountId) ?: return
+        if (key in state.value.loading) return
+        _state.update { it.copy(loading = it.loading + key, errors = it.errors - key.accountId) }
         viewModelScope.launch {
             try {
-                val mails = io { service.headers(account, limits[account.id] ?: PAGE) }
-                putMails(account.id) { mails }
+                val mails = io { service.headers(account, key.category, limits[key] ?: PAGE) }
+                    .filterNot { it.key in moved }
+                _state.update { s ->
+                    // Konto könnte inzwischen entfernt worden sein.
+                    if (s.accounts.none { it.id == key.accountId }) s else s.copy(lists = s.lists + (key to mails))
+                }
+                saveCache(key.accountId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(errors = it.errors + (account.id to explain(e))) }
+                _state.update { it.copy(errors = it.errors + (key.accountId to explain(e))) }
             } finally {
-                _state.update { it.copy(loading = it.loading - account.id) }
+                _state.update { it.copy(loading = it.loading - key) }
             }
         }
     }
 
-    private suspend fun putMails(accountId: String, change: (List<MailHeader>) -> List<MailHeader>) {
-        _state.update { s ->
-            // Konto könnte inzwischen entfernt worden sein.
-            if (s.accounts.none { it.id == accountId }) s
-            else s.copy(mails = s.mails + (accountId to change(s.mails[accountId].orEmpty())))
-        }
-        state.value.mails[accountId]?.let { list -> io { store.cacheHeaders(accountId, list) } }
+    private suspend fun saveCache(accountId: String) {
+        val inbox = state.value.lists[ListKey(accountId, Category.INBOX)] ?: return
+        io { store.cacheHeaders(accountId, inbox) }
     }
 
     // --- Lesen ---
@@ -132,29 +167,73 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         action(onError = { if ((state.value.screen as? Screen.Read)?.mail?.key == mail.key) back() }) {
             val body = io { service.body(account, mail) }
             _state.update { if ((it.screen as? Screen.Read)?.mail?.key == mail.key) it.copy(body = body) else it }
-            if (!mail.read) markRead(account, mail, true)
+            if (!mail.read) setRead(mail, true)
         }
     }
 
     fun markUnread(mail: MailHeader) {
-        val account = account(mail.accountId) ?: return
         back()
-        action { markRead(account, mail, false) }
+        setRead(mail, false)
     }
 
-    private suspend fun markRead(account: Account, mail: MailHeader, read: Boolean) {
-        io { service.setRead(account, mail, read) }
-        putMails(account.id) { list -> list.map { if (it.key == mail.key) it.copy(read = read) else it } }
+    fun swipe(mail: MailHeader, effect: SwipeEffect) = when (effect) {
+        is SwipeEffect.SetRead -> setRead(mail, effect.read)
+        is SwipeEffect.Move -> move(mail, effect.to)
     }
 
-    fun trash(mail: MailHeader) {
+    /** Ändert die Anzeige sofort und nimmt sie zurück, wenn der Server ablehnt. */
+    private fun setRead(mail: MailHeader, read: Boolean) {
         val account = account(mail.accountId) ?: return
-        back()
-        action {
-            io { service.trash(account, mail) }
-            putMails(account.id) { list -> list.filterNot { it.key == mail.key } }
-            _state.update { it.copy(message = "In den Papierkorb verschoben") }
+        fun showAs(value: Boolean) = _state.update { s ->
+            s.copy(lists = s.lists.mapValues { (_, list) -> list.map { if (it.key == mail.key) it.copy(read = value) else it } })
         }
+        showAs(read)
+        action(onError = { showAs(!read) }) {
+            io { service.setRead(account, mail, read) }
+            saveCache(account.id)
+        }
+    }
+
+    fun move(mail: MailHeader, to: Box) {
+        val account = account(mail.accountId) ?: return
+        if (mail.box == to || mail.key in moved) return
+        if ((state.value.screen as? Screen.Read)?.mail?.key == mail.key) back()
+        // Aktuellen Stand nehmen: beim Lesen wurde die Mail vielleicht gerade als gelesen markiert.
+        val current = state.value.lists.values.flatten().firstOrNull { it.key == mail.key } ?: mail
+        moved += mail.key
+        _state.update { s -> s.copy(lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key == mail.key } }) }
+        action(onError = {
+            moved -= mail.key
+            insert(current)
+        }) {
+            val result = io { service.move(account, current, to) }
+            _state.update { it.copy(notice = Notice("Moved to ${to.label}", result?.let { m -> Undo(m, mail.box) })) }
+            saveCache(account.id)
+        }
+    }
+
+    fun undo(undo: Undo) {
+        val account = account(undo.mail.accountId) ?: return
+        action {
+            val restored = io { service.move(account, undo.mail, undo.to) }
+            moved += undo.mail.key
+            _state.update { s ->
+                s.copy(lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key == undo.mail.key } })
+            }
+            if (restored != null) insert(restored) else refresh()
+            saveCache(account.id)
+        }
+    }
+
+    /** Setzt eine Mail in alle bereits geladenen Listen, in die sie gehört. */
+    private fun insert(mail: MailHeader) = _state.update { s ->
+        s.copy(
+            lists = s.lists.mapValues { (key, list) ->
+                val belongs = key.accountId == mail.accountId && key.category.box == mail.box &&
+                    (key.category != Category.UNREAD || !mail.read)
+                if (belongs && list.none { it.key == mail.key }) list + mail else list
+            },
+        )
     }
 
     // --- Schreiben ---
@@ -186,7 +265,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         val account = account(draft.accountId) ?: return
         if (state.value.busy) return
         if (draft.to.isBlank()) {
-            _state.update { it.copy(message = "Empfänger fehlt") }
+            _state.update { it.copy(notice = Notice("Please enter a recipient")) }
             return
         }
         _state.update { it.copy(busy = true) }
@@ -196,7 +275,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     screen = (it.screen as? Screen.Compose)?.from ?: it.screen,
                     draft = null,
-                    message = warning ?: "Gesendet",
+                    notice = Notice(warning ?: "Sent"),
                 )
             }
         }
@@ -208,7 +287,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun addAccount(account: Account, password: String) {
         if (state.value.busy) return
         if (state.value.accounts.any { it.email.equals(account.email, ignoreCase = true) }) {
-            _state.update { it.copy(message = "Dieses Konto ist schon eingerichtet") }
+            _state.update { it.copy(notice = Notice("This account is already set up")) }
             return
         }
         _state.update { it.copy(busy = true) }
@@ -220,7 +299,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(deviceCode = code) }
                 val tokens = io { MicrosoftAuth.await(account.clientId, code) }
                 credential = tokens.access
-                secret = tokens.refresh ?: error("Microsoft hat kein dauerhaftes Token geliefert")
+                secret = tokens.refresh ?: error("Microsoft did not return a permanent token")
             } else {
                 credential = cleanPassword(account.provider, password)
                 secret = credential
@@ -237,11 +316,14 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                     screen = Screen.Inbox,
                     selected = null,
                     sort = store.sortMode(UNIFIED),
-                    message = smtpProblem?.let { e -> "Empfang klappt, Senden noch nicht: ${explain(e)}" }
-                        ?: "${working.email} ist eingerichtet",
+                    category = Category.INBOX,
+                    notice = Notice(
+                        smtpProblem?.let { e -> "Receiving works, sending does not yet: ${explain(e)}" }
+                            ?: "${working.email} is set up",
+                    ),
                 )
             }
-            load(working)
+            load(ListKey(working.id, Category.INBOX))
         }
     }
 
@@ -256,8 +338,8 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 store.setSecret(account.id, secret)
                 service.forget(account.id)
             }
-            _state.update { it.copy(message = "Passwort gespeichert") }
-            load(account)
+            _state.update { it.copy(notice = Notice("Password saved")) }
+            load(ListKey(account.id, Category.INBOX))
         }
     }
 
@@ -265,7 +347,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 accounts = it.accounts - account,
-                mails = it.mails - account.id,
+                lists = it.lists.filterKeys { key -> key.accountId != account.id },
                 errors = it.errors - account.id,
                 selected = null,
                 sort = store.sortMode(UNIFIED),
@@ -289,12 +371,14 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             when (val s = it.screen) {
                 is Screen.Compose -> it.copy(screen = s.from, draft = null)
                 Screen.AddAccount -> it.copy(screen = if (it.accounts.isEmpty()) Screen.AddAccount else Screen.Accounts)
+                // Im Posteingang führt "Zurück" erst zur normalen Ansicht.
+                Screen.Inbox -> it.copy(category = Category.INBOX)
                 else -> it.copy(screen = Screen.Inbox, body = null)
             }
         }
     }
 
-    fun messageShown() = _state.update { it.copy(message = null) }
+    fun noticeShown() = _state.update { it.copy(notice = null) }
 
     // --- Hilfen ---
 
@@ -310,7 +394,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 onError()
-                _state.update { it.copy(message = explain(e)) }
+                _state.update { it.copy(notice = Notice(explain(e))) }
             } finally {
                 always()
             }
@@ -320,17 +404,17 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         val chain = generateSequence(e) { it.cause }.take(6).toList()
         return when {
             chain.any { it is AuthenticationFailedException } ->
-                "Login abgelehnt. Adresse und App-Passwort prüfen. Wurde das Hauptpasswort geändert, brauchst du ein " +
-                    "neues App-Passwort (Konten > Konto antippen). (${e.message.orEmpty().trim()})"
-            chain.any { it is AddressException } -> "Eine Empfängeradresse ist ungültig"
+                "Sign-in rejected. Check the address and app password. If you changed your main password, you need " +
+                    "a new app password (Settings > tap the account). (${e.message.orEmpty().trim()})"
+            chain.any { it is AddressException } -> "One of the recipient addresses is not valid"
             chain.any { it is java.security.GeneralSecurityException && it !is java.security.cert.CertificateException } &&
                 chain.none { it is javax.net.ssl.SSLException } ->
-                "Das gespeicherte Passwort ist nicht mehr lesbar. Bitte neu eingeben (Konten > Konto antippen)."
+                "The saved password can no longer be read. Please enter it again (Settings > tap the account)."
             // GrapheneOS meldet ein entzogenes Netzwerkrecht wie ein ausgefallenes Netz, nicht als Rechtefehler.
             chain.any { it is java.net.UnknownHostException || it is java.net.SocketException } ->
-                "Keine Verbindung zum Server. Internet prüfen, und in den App-Infos unter Berechtigungen, ob " +
-                    "Netzwerk erlaubt ist."
-            chain.any { it is java.net.SocketTimeoutException } -> "Der Server antwortet nicht"
+                "No connection to the server. Check your internet, and check in App info > Permissions that " +
+                    "Network is allowed."
+            chain.any { it is java.net.SocketTimeoutException } -> "The server is not responding"
             else -> e.message ?: e.javaClass.simpleName
         }
     }

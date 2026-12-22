@@ -48,7 +48,7 @@ object MicrosoftAuth {
                 else -> return tokens(o)
             }
         }
-        error("Der Code ist abgelaufen. Bitte neu starten.")
+        error("The code has expired. Please start again.")
     }
 
     fun refresh(clientId: String, refreshToken: String): Tokens = tokens(

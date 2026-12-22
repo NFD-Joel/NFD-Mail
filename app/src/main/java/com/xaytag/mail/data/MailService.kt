@@ -4,6 +4,8 @@ import com.sun.mail.imap.IMAPFolder
 import com.sun.mail.imap.IMAPStore
 import com.xaytag.mail.core.Account
 import com.xaytag.mail.core.Auth
+import com.xaytag.mail.core.Box
+import com.xaytag.mail.core.Category
 import com.xaytag.mail.core.Draft
 import com.xaytag.mail.core.MailBody
 import com.xaytag.mail.core.MailHeader
@@ -28,12 +30,14 @@ import javax.mail.UIDFolder
 import javax.mail.internet.InternetAddress
 import javax.mail.internet.MimeMessage
 import javax.mail.internet.MimeUtility
+import javax.mail.search.FlagTerm
 
 /** IMAP und SMTP. Alle Funktionen blockieren und gehören auf Dispatchers.IO. */
 class MailService(private val accounts: AccountStore) {
     private val stores = ConcurrentHashMap<String, IMAPStore>()
     private val locks = ConcurrentHashMap<String, Any>()
     private val tokens = ConcurrentHashMap<String, Tokens>()
+    private val folderNames = ConcurrentHashMap<String, String>()
 
     init {
         // Android findet die Mailcap-Datei der Bibliothek nicht immer, also fest eintragen.
@@ -58,7 +62,7 @@ class MailService(private val accounts: AccountStore) {
                 failure = e
             }
         }
-        throw failure ?: IllegalStateException("Kein Benutzername")
+        throw failure ?: IllegalStateException("No user name")
     }
 
     fun verifySmtp(account: Account, credential: String) {
@@ -71,18 +75,34 @@ class MailService(private val accounts: AccountStore) {
         }
     }
 
-    fun headers(account: Account, limit: Int): List<MailHeader> = inbox(account, write = false) { folder ->
-        val count = folder.messageCount
-        if (count == 0) return@inbox emptyList()
-        val messages = folder.getMessages(maxOf(1, count - limit + 1), count)
+    /** Lädt die neuesten Mails einer Kategorie. Fehlt der Ordner auf dem Server, ist die Liste leer. */
+    fun headers(account: Account, category: Category, limit: Int): List<MailHeader> =
+        connected(account) { store ->
+            val source = folder(account, store, category.box) ?: return@connected emptyList()
+            source.use(write = false) { folder ->
+                val messages = if (category == Category.UNREAD) {
+                    // Auf dem Server suchen, damit auch alte ungelesene Mails auftauchen.
+                    folder.search(FlagTerm(Flags(Flags.Flag.SEEN), false)).toList().takeLast(limit).toTypedArray()
+                } else {
+                    val count = folder.messageCount
+                    if (count == 0) emptyArray() else folder.getMessages(maxOf(1, count - limit + 1), count)
+                }
+                if (messages.isEmpty()) emptyList() else read(account, category.box, folder, messages)
+            }
+        }
+
+    private fun read(account: Account, box: Box, folder: IMAPFolder, messages: Array<Message>): List<MailHeader> {
         folder.fetch(messages, FetchProfile().apply {
             add(FetchProfile.Item.ENVELOPE)
             add(FetchProfile.Item.FLAGS)
             add(UIDFolder.FetchProfileItem.UID)
         })
         val validity = folder.uidValidity
-        messages.filterNot { it.isSet(Flags.Flag.DELETED) }.map { message ->
+        return messages.filterNot { it.isSet(Flags.Flag.DELETED) }.map { message ->
             val from = runCatching { message.from?.firstOrNull() as? InternetAddress }.getOrNull()
+            val to = runCatching {
+                message.getRecipients(Message.RecipientType.TO)?.firstOrNull() as? InternetAddress
+            }.getOrNull()
             MailHeader(
                 accountId = account.id,
                 uidValidity = validity,
@@ -92,11 +112,14 @@ class MailService(private val accounts: AccountStore) {
                 subject = message.subject.orEmpty(),
                 dateMillis = (message.receivedDate ?: message.sentDate ?: Date(0)).time,
                 read = message.isSet(Flags.Flag.SEEN),
+                box = box,
+                toName = to?.personal.orEmpty(),
+                toAddress = to?.address.orEmpty(),
             )
         }.reversed()
     }
 
-    fun body(account: Account, mail: MailHeader): MailBody = inbox(account, write = false) { folder ->
+    fun body(account: Account, mail: MailHeader): MailBody = open(account, mail.box, write = false) { folder ->
         val message = find(folder, mail) as MimeMessage
         val content = Content()
         collect(message, content)
@@ -105,29 +128,43 @@ class MailService(private val accounts: AccountStore) {
             text = content.text,
             attachments = content.attachments,
             to = message.getRecipients(Message.RecipientType.TO)?.joinToString(", ") { readable(it.toString()) }.orEmpty(),
-            replyTo = (message.replyTo?.firstOrNull() as? InternetAddress)?.address ?: mail.fromAddress,
+            replyTo = if (mail.box == Box.SENT) mail.toAddress
+            else (message.replyTo?.firstOrNull() as? InternetAddress)?.address ?: mail.fromAddress,
             messageId = message.messageID,
             references = message.getHeader("References", " "),
         )
     }
 
-    fun setRead(account: Account, mail: MailHeader, read: Boolean): Unit = inbox(account, write = true) { folder ->
+    fun setRead(account: Account, mail: MailHeader, read: Boolean): Unit = open(account, mail.box, write = true) { folder ->
         find(folder, mail).setFlag(Flags.Flag.SEEN, read)
     }
 
-    /** Verschiebt in den Papierkorb. Löscht nie endgültig. */
-    fun trash(account: Account, mail: MailHeader): Unit = inbox(account, write = true) { folder ->
-        val store = folder.store as IMAPStore
-        val trash = special(store, "\\Trash", listOf("Trash", "Deleted Messages", "Papierkorb", "Deleted", "Deleted Items"))
-            ?: error("Kein Papierkorb auf dem Server gefunden. Die Mail wurde nicht gelöscht.")
-        val messages = arrayOf(find(folder, mail))
-        if (store.hasCapability("MOVE")) {
-            folder.moveMessages(messages, trash)
-        } else {
-            folder.copyMessages(messages, trash)
-            messages[0].setFlag(Flags.Flag.DELETED, true)
-            // Nur diese eine Mail aufräumen. Ohne UIDPLUS bleibt sie als gelöscht markiert und wird ausgeblendet.
-            if (store.hasCapability("UIDPLUS")) folder.expunge(messages)
+    /**
+     * Verschiebt eine Mail, löscht nie endgültig. Gibt die Mail am neuen Ort zurück, damit man es rückgängig machen
+     * kann, oder null, wenn der Server den neuen Ort nicht verrät.
+     */
+    fun move(account: Account, mail: MailHeader, to: Box): MailHeader? = connected(account) { store ->
+        val target = folder(account, store, to) ?: error("This mailbox has no ${to.label} folder. Nothing was moved.")
+        val source = folder(account, store, mail.box) ?: error("Folder not found")
+        source.use(write = true) { folder ->
+            val messages = arrayOf(find(folder, mail))
+            val uidPlus = store.hasCapability("UIDPLUS")
+            val ids = if (store.hasCapability("MOVE")) {
+                if (uidPlus) folder.moveUIDMessages(messages, target) else {
+                    folder.moveMessages(messages, target)
+                    null
+                }
+            } else {
+                val copied = if (uidPlus) folder.copyUIDMessages(messages, target) else {
+                    folder.copyMessages(messages, target)
+                    null
+                }
+                messages[0].setFlag(Flags.Flag.DELETED, true)
+                // Nur diese eine Mail aufräumen. Ohne UIDPLUS bleibt sie als gelöscht markiert und wird ausgeblendet.
+                if (uidPlus) folder.expunge(messages)
+                copied
+            }
+            ids?.firstOrNull()?.let { mail.copy(box = to, uidValidity = it.uidvalidity, uid = it.uid) }
         }
     }
 
@@ -157,35 +194,53 @@ class MailService(private val accounts: AccountStore) {
 
         if (!account.provider.storeSent) return null
         return runCatching {
-            inbox(account, write = false) { folder ->
-                val sent = special(
-                    folder.store as IMAPStore, "\\Sent", listOf("Sent", "Sent Messages", "Gesendet", "Sent Items"),
-                ) ?: error("Ordner nicht gefunden")
+            connected(account) { store ->
+                val sent = folder(account, store, Box.SENT) ?: error("Folder not found")
                 message.setFlag(Flags.Flag.SEEN, true)
                 sent.appendMessages(arrayOf<Message>(message))
             }
-        }.exceptionOrNull()?.let { "Gesendet, aber nicht im Gesendet-Ordner abgelegt: ${it.message}" }
+        }.exceptionOrNull()?.let { "Sent, but not saved to the Sent folder: ${it.message}" }
     }
 
     fun forget(accountId: String) {
         tokens.remove(accountId)
+        folderNames.keys.removeAll { it.startsWith("$accountId/") }
         stores.remove(accountId)?.let { runCatching { it.close() } }
     }
 
     // --- Verbindung ---
 
-    private fun <T> inbox(account: Account, write: Boolean, block: (IMAPFolder) -> T): T =
+    private fun <T> connected(account: Account, block: (IMAPStore) -> T): T =
         synchronized(locks.computeIfAbsent(account.id) { Any() }) {
-            val store = stores[account.id]?.takeIf { it.isConnected }
-                ?: openStore(account, credential(account)).also { stores[account.id] = it }
-            val folder = store.getFolder("INBOX") as IMAPFolder
-            folder.open(if (write) Folder.READ_WRITE else Folder.READ_ONLY)
-            try {
-                block(folder)
-            } finally {
-                runCatching { folder.close(false) }
-            }
+            block(
+                stores[account.id]?.takeIf { it.isConnected }
+                    ?: openStore(account, credential(account)).also { stores[account.id] = it },
+            )
         }
+
+    private fun <T> open(account: Account, box: Box, write: Boolean, block: (IMAPFolder) -> T): T =
+        connected(account) { store -> (folder(account, store, box) ?: error("Folder not found")).use(write, block) }
+
+    private fun <T> IMAPFolder.use(write: Boolean, block: (IMAPFolder) -> T): T {
+        open(if (write) Folder.READ_WRITE else Folder.READ_ONLY)
+        try {
+            return block(this)
+        } finally {
+            runCatching { close(false) }
+        }
+    }
+
+    /** Findet den Ordner über seine Kennung, sonst über den Namen, und merkt sich das Ergebnis. */
+    private fun folder(account: Account, store: IMAPStore, box: Box): IMAPFolder? {
+        if (box == Box.INBOX) return store.getFolder("INBOX") as IMAPFolder
+        val key = "${account.id}/${box.name}"
+        folderNames[key]?.let { return store.getFolder(it) as IMAPFolder }
+        val all = store.defaultFolder.list("*").filterIsInstance<IMAPFolder>()
+        val found = box.attributes.firstNotNullOfOrNull { wanted ->
+            all.firstOrNull { f -> f.attributes.any { it.equals(wanted, ignoreCase = true) } }
+        } ?: box.names.firstNotNullOfOrNull { name -> all.firstOrNull { it.name.equals(name, ignoreCase = true) } }
+        return found?.also { folderNames[key] = it.fullName }
+    }
 
     private fun openStore(account: Account, credential: String): IMAPStore {
         val (session, protocol) = session(account, account.imap, "imap")
@@ -232,14 +287,8 @@ class MailService(private val accounts: AccountStore) {
     // --- Hilfen ---
 
     private fun find(folder: IMAPFolder, mail: MailHeader): Message {
-        check(folder.uidValidity == mail.uidValidity) { "Der Posteingang hat sich geändert. Bitte aktualisieren." }
-        return folder.getMessageByUID(mail.uid) ?: error("Diese Mail gibt es auf dem Server nicht mehr.")
-    }
-
-    private fun special(store: IMAPStore, attribute: String, names: List<String>): Folder? {
-        val folders = store.defaultFolder.list("*").filterIsInstance<IMAPFolder>()
-        return folders.firstOrNull { f -> f.attributes.any { it.equals(attribute, ignoreCase = true) } }
-            ?: names.firstNotNullOfOrNull { name -> folders.firstOrNull { it.name.equals(name, ignoreCase = true) } }
+        check(folder.uidValidity == mail.uidValidity) { "This folder has changed. Please refresh." }
+        return folder.getMessageByUID(mail.uid) ?: error("This mail no longer exists on the server.")
     }
 
     private class Content {
@@ -252,14 +301,14 @@ class MailService(private val accounts: AccountStore) {
         val fileName = part.fileName
         when {
             fileName != null || Part.ATTACHMENT.equals(part.disposition, ignoreCase = true) ->
-                out.attachments += fileName?.let(::readable) ?: "Ohne Namen"
+                out.attachments += fileName?.let(::readable) ?: "Unnamed"
             part.isMimeType("text/html") -> if (out.html == null) out.html = textOf(part)
             part.isMimeType("text/*") -> if (out.text == null) out.text = textOf(part)
             part.isMimeType("multipart/*") -> {
                 val multipart = part.content as Multipart
                 for (i in 0 until multipart.count) collect(multipart.getBodyPart(i), out)
             }
-            part.isMimeType("message/rfc822") -> out.attachments += "Weitergeleitete Mail"
+            part.isMimeType("message/rfc822") -> out.attachments += "Forwarded mail"
         }
     }
 

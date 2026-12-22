@@ -1,16 +1,22 @@
 package com.xaytag.mail.ui
 
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +46,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,17 +55,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.xaytag.mail.core.Account
+import com.xaytag.mail.core.Category
 import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.SortMode
+import com.xaytag.mail.core.SwipeEffect
 import com.xaytag.mail.core.arrange
+import com.xaytag.mail.core.swipeEffect
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val accountColors = listOf(
     Color(0xFF2A9D8F), Color(0xFFE76F51), Color(0xFF5B7DB1), Color(0xFFE0A526), Color(0xFF9B5DA8), Color(0xFF6A994E),
@@ -67,8 +83,8 @@ private val accountColors = listOf(
 @Composable
 fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHostState) {
     var sortMenu by remember { mutableStateOf(false) }
-    var collapsed by remember(state.selected, state.sort) { mutableStateOf(emptySet<String>()) }
-    val sections = remember(state.mails, state.selected, state.sort, state.accounts) {
+    var collapsed by remember(state.selected, state.sort, state.category) { mutableStateOf(emptySet<String>()) }
+    val sections = remember(state.lists, state.selected, state.sort, state.accounts, state.category) {
         arrange(state.visibleMails, state.sort, state.accounts)
     }
     val colors = remember(state.accounts) {
@@ -78,11 +94,11 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Posteingang") },
+                title = { Text(state.category.label) },
                 actions = {
                     Box {
                         IconButton(onClick = { sortMenu = true }) {
-                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Sortierung")
+                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Sort")
                         }
                         DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                             SortMode.entries.forEach { mode ->
@@ -99,20 +115,21 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
                         }
                     }
                     IconButton(onClick = { viewModel.show(Screen.Accounts) }) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Konten")
+                        Icon(Icons.Filled.Settings, contentDescription = "Settings")
                     }
                 },
             )
         },
         floatingActionButton = {
             FloatingActionButton(onClick = { viewModel.compose() }) {
-                Icon(Icons.Filled.Edit, contentDescription = "Neue Mail")
+                Icon(Icons.Filled.Edit, contentDescription = "New mail")
             }
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             AccountChips(state, colors, viewModel)
+            CategoryChips(state, viewModel)
             state.errors.forEach { (id, error) ->
                 if (state.selected == null || state.selected == id) {
                     Text(
@@ -124,7 +141,7 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
                 }
             }
             PullToRefreshBox(
-                isRefreshing = state.loading.any { state.selected == null || it == state.selected },
+                isRefreshing = state.shownKeys.any { it in state.loading },
                 onRefresh = { viewModel.refresh() },
                 modifier = Modifier.fillMaxSize(),
             ) {
@@ -138,7 +155,11 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
                         }
                         if (open) {
                             items(section.mails, key = { it.key }) { mail ->
-                                MailRow(mail, colors[mail.accountId] ?: Color.Gray) { viewModel.open(mail) }
+                                SwipeRow(
+                                    right = swipeEffect(state.swipeRight, mail),
+                                    left = swipeEffect(state.swipeLeft, mail),
+                                    onSwipe = { viewModel.swipe(mail, it) },
+                                ) { MailRow(mail, colors[mail.accountId] ?: Color.Gray) { viewModel.open(mail) } }
                                 HorizontalDivider(Modifier.padding(start = 34.dp), color = MaterialTheme.colorScheme.outlineVariant)
                             }
                         }
@@ -146,9 +167,9 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
                     item(key = "footer") {
                         Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                             if (sections.isEmpty()) {
-                                if (state.loading.isEmpty()) Text("Keine Mails")
+                                if (state.loading.isEmpty()) Text("No mails")
                             } else {
-                                TextButton(onClick = { viewModel.loadMore() }) { Text("Ältere laden") }
+                                TextButton(onClick = { viewModel.loadMore() }) { Text("Load older") }
                             }
                         }
                     }
@@ -161,27 +182,87 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
 @Composable
 private fun AccountChips(state: UiState, colors: Map<String, Color>, viewModel: MailViewModel) {
     if (state.accounts.size < 2) return
-    fun label(name: String, mails: List<MailHeader>): String {
-        val unread = mails.count { !it.read }
-        return if (unread > 0) "$name  $unread" else name
-    }
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    fun label(name: String, unread: Int) = if (unread > 0) "$name  $unread" else name
+    ChipRow {
         FilterChip(
             selected = state.selected == null,
             onClick = { viewModel.select(null) },
-            label = { Text(label("Alle", state.mails.values.flatten())) },
+            label = { Text(label("All", state.accounts.sumOf { state.unread(it.id) })) },
         )
         state.accounts.forEach { account ->
             FilterChip(
                 selected = state.selected == account.id,
                 onClick = { viewModel.select(account.id) },
-                label = { Text(label(chipName(account, state.accounts), state.mails[account.id].orEmpty())) },
+                label = { Text(label(chipName(account, state.accounts), state.unread(account.id))) },
                 leadingIcon = { Dot(colors[account.id] ?: Color.Gray) },
             )
         }
+    }
+}
+
+@Composable
+private fun CategoryChips(state: UiState, viewModel: MailViewModel) = ChipRow {
+    Category.entries.forEach { category ->
+        FilterChip(
+            selected = state.category == category,
+            onClick = { viewModel.show(category) },
+            label = { Text(category.label) },
+        )
+    }
+}
+
+@Composable
+private fun ChipRow(content: @Composable RowScope.() -> Unit) = Row(
+    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    content = content,
+)
+
+/**
+ * Zeile, die man nach links oder rechts wischen kann. Ausgelöst wird genau einmal, beim Loslassen,
+ * und nur ab einem Viertel der Breite. Danach federt die Zeile zurück.
+ */
+@Composable
+private fun SwipeRow(
+    right: SwipeEffect?,
+    left: SwipeEffect?,
+    onSwipe: (SwipeEffect) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    var offset by remember { mutableFloatStateOf(0f) }
+    var width by remember { mutableIntStateOf(1) }
+    val effect = if (offset > 0) right else if (offset < 0) left else null
+    val armed = abs(offset) > width * 0.25f
+    Box(
+        Modifier.fillMaxWidth().onSizeChanged { width = it.width }.draggable(
+            state = rememberDraggableState { delta ->
+                offset = (offset + delta).coerceIn(
+                    if (left == null) 0f else -width.toFloat(),
+                    if (right == null) 0f else width.toFloat(),
+                )
+            },
+            orientation = Orientation.Horizontal,
+            onDragStopped = {
+                val done = if (abs(offset) > width * 0.25f) (if (offset > 0) right else left) else null
+                done?.let(onSwipe)
+                animate(offset, 0f) { value, _ -> offset = value }
+            },
+        ),
+    ) {
+        if (effect != null) {
+            Box(
+                Modifier.matchParentSize()
+                    .background(if (armed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = if (offset > 0) Alignment.CenterStart else Alignment.CenterEnd,
+            ) {
+                Text(
+                    effect.label,
+                    color = if (armed) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Box(Modifier.offset { IntOffset(offset.roundToInt(), 0) }.background(MaterialTheme.colorScheme.background)) { content() }
     }
 }
 
@@ -204,7 +285,7 @@ private fun SectionHeader(title: String, unread: Int, total: Int, open: Boolean,
             style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
         )
         Text(
-            (if (unread > 0) "$unread neu, " else "") + "$total" + if (open) "" else " (zugeklappt)",
+            (if (unread > 0) "$unread new, " else "") + "$total" + if (open) "" else " (collapsed)",
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -222,14 +303,14 @@ private fun MailRow(mail: MailHeader, color: Color, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Row {
                 Text(
-                    mail.fromName.ifBlank { mail.fromAddress.ifBlank { "Unbekannt" } },
+                    mail.person,
                     Modifier.weight(1f), fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(shortDate(mail.dateMillis), style = MaterialTheme.typography.labelMedium)
             }
             Text(
-                mail.subject.ifBlank { "(Kein Betreff)" }, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                mail.subject.ifBlank { "(No subject)" }, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -241,8 +322,8 @@ private fun shortDate(millis: Long): String {
     val today = LocalDate.now()
     val pattern = when {
         date.toLocalDate() == today -> "HH:mm"
-        date.year == today.year -> "d. MMM"
-        else -> "dd.MM.yy"
+        date.year == today.year -> "d MMM"
+        else -> "d MMM yyyy"
     }
-    return date.format(DateTimeFormatter.ofPattern(pattern))
+    return date.format(DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH))
 }
