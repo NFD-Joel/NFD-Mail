@@ -23,7 +23,7 @@ jobs:
       - name: Eigenen Schlüssel laden (falls hinterlegt)
         if: env.KEYSTORE_B64 != ''
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          printf %s "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/release.jks"
           echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - name: Testen und bauen
         run: gradle testReleaseUnitTest assembleRelease --stacktrace
