@@ -55,6 +55,8 @@ data class UiState(
     /** null = alle Konten */
     val selected: String? = null,
     val category: Category = Category.INBOX,
+    /** Unter "Unread" geänderte Mails, die bis zum Kategoriewechsel sichtbar bleiben. */
+    val kept: Map<String, MailHeader> = emptyMap(),
     val sort: SortMode = SortMode.DATE,
     val swipeRight: SwipeAction = SwipeAction.TOGGLE_READ,
     val swipeLeft: SwipeAction = SwipeAction.TRASH,
@@ -71,7 +73,7 @@ data class UiState(
         get() = accounts.filter { selected == null || it.id == selected }.map { ListKey(it.id, category) }
 
     val visibleMails: List<MailHeader>
-        get() = shownKeys.flatMap { mailsFor(lists, it) }
+        get() = shownKeys.flatMap { mailsFor(lists, it, kept.values) }
 
     fun unread(accountId: String): Int = lists[ListKey(accountId, Category.INBOX)].orEmpty().count { !it.read }
 }
@@ -129,7 +131,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun show(category: Category) {
-        _state.update { it.copy(category = category) }
+        _state.update { if (it.category == category) it else it.copy(category = category, kept = emptyMap()) }
         loadStale()
     }
 
@@ -240,7 +242,14 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     private fun setRead(mail: MailHeader, read: Boolean) {
         val account = account(mail.accountId) ?: return
         fun showAs(value: Boolean) = _state.update { s ->
-            s.copy(lists = s.lists.mapValues { (_, list) -> list.map { if (it.key == mail.key) it.copy(read = value) else it } })
+            s.copy(
+                lists = s.lists.mapValues { (_, list) ->
+                    list.map { if (it.key == mail.key) it.copy(read = value) else it }
+                },
+                kept = if (s.category == Category.UNREAD || mail.key in s.kept) {
+                    s.kept + (mail.key to mail.copy(read = value))
+                } else s.kept,
+            )
         }
         showAs(read)
         readChanges.begin(mail.key, read)
@@ -250,6 +259,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         }) {
             io { service.setRead(account, mail, read) }
             readChanges.done(mail.key, System.currentTimeMillis())
+            if (!read) loadedAt.remove(ListKey(account.id, Category.UNREAD))
             saveCache(account.id)
         }
     }
@@ -259,9 +269,14 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         if (mail.box == to || mail.key in moved) return
         if ((state.value.screen as? Screen.Read)?.mail?.key == mail.key) back()
         // Aktuellen Stand nehmen: beim Lesen wurde die Mail vielleicht gerade als gelesen markiert.
-        val current = state.value.lists.values.flatten().firstOrNull { it.key == mail.key } ?: mail
+        val current = (state.value.kept.values + state.value.lists.values.flatten()).firstOrNull { it.key == mail.key } ?: mail
         moved += mail.key
-        _state.update { s -> s.copy(lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key == mail.key } }) }
+        _state.update { s ->
+            s.copy(
+                lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key == mail.key } },
+                kept = s.kept - mail.key,
+            )
+        }
         action(onError = {
             moved -= mail.key
             insert(current)
@@ -301,6 +316,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                     (key.category != Category.UNREAD || !mail.read)
                 if (belongs && list.none { it.key == mail.key }) list + mail else list
             },
+            kept = if (s.category == Category.UNREAD && mail.box == Box.INBOX) s.kept + (mail.key to mail) else s.kept,
         )
     }
 
@@ -386,6 +402,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                     selected = null,
                     sort = store.sortMode(UNIFIED),
                     category = Category.INBOX,
+                    kept = emptyMap(),
                     notice = Notice(
                         smtpProblem?.let { e -> "Receiving works, sending does not yet: ${explain(e)}" }
                             ?: "${working.email} is set up",
@@ -417,6 +434,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 accounts = it.accounts - account,
                 lists = it.lists.filterKeys { key -> key.accountId != account.id },
+                kept = it.kept.filterValues { mail -> mail.accountId != account.id },
                 errors = it.errors - account.id,
                 selected = null,
                 sort = store.sortMode(UNIFIED),
@@ -441,7 +459,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 is Screen.Compose -> it.copy(screen = s.from, draft = null)
                 Screen.AddAccount -> it.copy(screen = if (it.accounts.isEmpty()) Screen.AddAccount else Screen.Accounts)
                 // Im Posteingang führt "Zurück" erst zur normalen Ansicht.
-                Screen.Inbox -> it.copy(category = Category.INBOX)
+                Screen.Inbox -> it.copy(category = Category.INBOX, kept = emptyMap())
                 else -> it.copy(screen = Screen.Inbox, body = null)
             }
         }

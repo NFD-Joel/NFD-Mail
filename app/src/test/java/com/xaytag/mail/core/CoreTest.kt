@@ -67,6 +67,15 @@ class CoreTest {
         assertEquals(listOf(m), mailsFor(mapOf(inbox to listOf(m)), unread))
         assertEquals(emptyList<MailHeader>(), mailsFor(mapOf(inbox to listOf(m.copy(read = true)), unread to listOf(m)), unread))
     }
+    @Test fun changedMailStaysInUnread() {
+        val m = mail(1, 1, "x@x.de", false); val read = m.copy(read = true)
+        val lists = mapOf(inbox to listOf(read), unread to listOf(read))
+        assertEquals(listOf(read), mailsFor(lists, unread, listOf(read)))
+        // Auch nach dem Aktualisieren, wenn der Server sie nicht mehr als ungelesen liefert.
+        assertEquals(listOf(read), mailsFor(mergeLoaded(lists, unread, emptyList(), complete = true), unread, listOf(read)))
+        assertEquals(emptyList<MailHeader>(), mailsFor(lists, unread))
+        assertEquals(emptyList<MailHeader>(), mailsFor(emptyMap(), ListKey("b", Category.UNREAD), listOf(read)))
+    }
     @Test fun readOnOtherDevice() {
         val a = mail(1, 1, "x@x.de", false); val b = mail(2, 2, "x@x.de", false)
         val lists = mapOf(inbox to listOf(a, b))

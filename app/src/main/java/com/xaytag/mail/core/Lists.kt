@@ -4,14 +4,18 @@ data class ListKey(val accountId: String, val category: Category)
 
 typealias MailLists = Map<ListKey, List<MailHeader>>
 
-/** Mails einer Kategorie. Ungelesene kommen auch aus dem Posteingang und sind damit sofort da. */
-fun mailsFor(lists: MailLists, key: ListKey): List<MailHeader> {
+/**
+ * Mails einer Kategorie. Ungelesene kommen auch aus dem Posteingang und sind damit sofort da.
+ * [kept] sind Mails, deren Status man gerade unter "Unread" geändert hat. Sie bleiben dort bis zum Kategoriewechsel.
+ */
+fun mailsFor(lists: MailLists, key: ListKey, kept: Collection<MailHeader> = emptyList()): List<MailHeader> {
     val own = lists[key].orEmpty()
     if (key.category != Category.UNREAD) return own
     val inbox = lists[key.copy(category = Category.INBOX)].orEmpty()
     // Gilt eine Mail in einer der beiden Listen als gelesen, gehört sie nicht hierher.
     val read = (own + inbox).filter { it.read }.map { it.key }.toSet()
-    return (own + inbox).distinctBy { it.key }.filter { it.key !in read }
+    val unread = (own + inbox).filter { it.key !in read }
+    return (kept.filter { it.accountId == key.accountId } + unread).distinctBy { it.key }
 }
 
 /**
