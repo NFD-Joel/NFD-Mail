@@ -12,12 +12,10 @@ import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.Security
 import com.xaytag.mail.core.Server
 import com.xaytag.mail.core.imapUserCandidates
+import java.io.File
 import java.util.Date
 import java.util.Properties
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import javax.activation.CommandMap
-import javax.activation.MailcapCommandMap
 import javax.mail.AuthenticationFailedException
 import javax.mail.FetchProfile
 import javax.mail.Flags
@@ -25,13 +23,10 @@ import javax.mail.Folder
 import javax.mail.FolderNotFoundException
 import javax.mail.Message
 import javax.mail.MessagingException
-import javax.mail.Multipart
-import javax.mail.Part
 import javax.mail.Session
 import javax.mail.UIDFolder
 import javax.mail.internet.InternetAddress
 import javax.mail.internet.MimeMessage
-import javax.mail.internet.MimeUtility
 import javax.mail.search.FlagTerm
 
 /** IMAP und SMTP. Alle Funktionen blockieren und gehören auf Dispatchers.IO. */
@@ -41,16 +36,7 @@ class MailService(private val accounts: AccountStore) {
     private val tokens = ConcurrentHashMap<String, Tokens>()
     private val lastUsed = ConcurrentHashMap<String, Long>()
 
-    init {
-        // Android findet die Mailcap-Datei der Bibliothek nicht immer, also fest eintragen.
-        val map = MailcapCommandMap()
-        map.addMailcap("text/plain;; x-java-content-handler=com.sun.mail.handlers.text_plain")
-        map.addMailcap("text/html;; x-java-content-handler=com.sun.mail.handlers.text_html")
-        map.addMailcap("text/xml;; x-java-content-handler=com.sun.mail.handlers.text_xml")
-        map.addMailcap("multipart/*;; x-java-content-handler=com.sun.mail.handlers.multipart_mixed")
-        map.addMailcap("message/rfc822;; x-java-content-handler=com.sun.mail.handlers.message_rfc822")
-        CommandMap.setDefaultCommandMap(map)
-    }
+    init { MailFormat.prepare() }
 
     /** Prüft die Zugangsdaten. Gibt das Konto mit dem funktionierenden IMAP-Benutzernamen zurück. */
     fun verifyImap(account: Account, credential: String): Account {
@@ -136,23 +122,17 @@ class MailService(private val accounts: AccountStore) {
 
     fun body(account: Account, mail: MailHeader): MailBody = reading(account, MAIN) { store ->
         val source = folder(account, store, mail.box) ?: error("Folder not found")
-        source.use(write = false) { folder -> bodyOf(folder, mail) }
+        source.use(write = false) { folder -> MailFormat.read(find(folder, mail) as MimeMessage, mail) }
     }
 
-    private fun bodyOf(folder: IMAPFolder, mail: MailHeader): MailBody {
-        val message = find(folder, mail) as MimeMessage
-        val content = Content()
-        collect(message, content)
-        return MailBody(
-            html = content.html,
-            text = content.text,
-            attachments = content.attachments,
-            to = message.getRecipients(Message.RecipientType.TO)?.joinToString(", ") { readable(it.toString()) }.orEmpty(),
-            replyTo = if (mail.box == Box.SENT) mail.toAddress
-            else (message.replyTo?.firstOrNull() as? InternetAddress)?.address ?: mail.fromAddress,
-            messageId = message.messageID,
-            references = message.getHeader("References", " "),
-        )
+    /** Lädt einen Anhang in [target]. [index] stammt aus [MailBody.attachments]. */
+    fun download(account: Account, mail: MailHeader, index: Int, target: File): Unit = reading(account, MAIN) { store ->
+        val source = folder(account, store, mail.box) ?: error("Folder not found")
+        source.use(write = false) { folder ->
+            val content = MailFormat.collect(find(folder, mail))
+            val part = content.attachments.getOrNull(index)?.first ?: error("This attachment no longer exists")
+            part.inputStream.use { input -> target.outputStream().use { input.copyTo(it) } }
+        }
     }
 
     fun setRead(account: Account, mail: MailHeader, read: Boolean): Unit = open(account, mail.box, write = true) { folder ->
@@ -191,18 +171,7 @@ class MailService(private val accounts: AccountStore) {
     /** Sendet die Mail. Gibt eine Warnung zurück, wenn nur das Ablegen in "Gesendet" fehlschlug. */
     fun send(account: Account, draft: Draft): String? {
         val (session, protocol) = session(account, account.smtp, "smtp")
-        val message = PrivateMessage(session, account.email.substringAfter('@'))
-        message.setFrom(InternetAddress(account.email, account.name.ifBlank { null }, "UTF-8"))
-        message.setRecipients(Message.RecipientType.TO, InternetAddress.parse(draft.to, true))
-        if (draft.cc.isNotBlank()) message.setRecipients(Message.RecipientType.CC, InternetAddress.parse(draft.cc, true))
-        message.setSubject(draft.subject, "UTF-8")
-        message.setText(draft.text, "UTF-8")
-        message.sentDate = Date()
-        draft.inReplyTo?.let { id ->
-            message.setHeader("In-Reply-To", id)
-            message.setHeader("References", MimeUtility.fold(12, listOfNotNull(draft.references, id).joinToString(" ")))
-        }
-        message.saveChanges()
+        val message = MailFormat.build(session, account, draft, strict = true)
 
         val transport = session.getTransport(protocol)
         try {
@@ -222,12 +191,18 @@ class MailService(private val accounts: AccountStore) {
         }.exceptionOrNull()?.let { "Sent, but not saved to the Sent folder: ${it.message}" }
     }
 
-    fun forget(accountId: String) {
-        tokens.remove(accountId)
-        listOf(MAIN, BACKGROUND).forEach { drop("$accountId/$it") }
+    /** Legt den Entwurf auf dem Server ab. Die alte Fassung kommt erst danach in den Papierkorb. */
+    fun saveDraft(account: Account, draft: Draft) {
+        val message = MailFormat.build(Session.getInstance(Properties()), account, draft, strict = false)
+        message.setFlag(Flags.Flag.DRAFT, true)
+        message.setFlag(Flags.Flag.SEEN, true)
+        connected(account) { store ->
+            val drafts = folder(account, store, Box.DRAFTS) ?: error("This mailbox has no Drafts folder")
+            drafts.appendMessages(arrayOf<Message>(message))
+        }
     }
 
-    // --- Verbindung ---
+    fun forget(    // --- Verbindung ---
 
     private fun <T> connected(account: Account, lane: String = MAIN, block: (IMAPStore) -> T): T {
         val key = "${account.id}/$lane"
@@ -317,8 +292,8 @@ class MailService(private val accounts: AccountStore) {
             properties["$p.connectionpooltimeout"] = "300000"
             properties["$p.separatestoreconnection"] = "true"
             properties["$p.servertimeout"] = "$RECENT_MS"
-            // Texte in einem Stück laden statt in vielen kleinen Anfragen.
-            properties["$p.partialfetch"] = "false"
+            // Große Stücke statt vieler kleiner Anfragen (Standard: 16 KB).
+            properties["$p.fetchsize"] = "524288"
         }
         if (base == "smtp") {
             properties["$p.auth"] = "true"
@@ -347,41 +322,11 @@ class MailService(private val accounts: AccountStore) {
         return folder.getMessageByUID(mail.uid) ?: error("This mail no longer exists on the server.")
     }
 
-    private class Content {
-        var html: String? = null
-        var text: String? = null
-        val attachments = mutableListOf<String>()
-    }
-
-    private fun collect(part: Part, out: Content) {
-        val fileName = part.fileName
-        when {
-            fileName != null || Part.ATTACHMENT.equals(part.disposition, ignoreCase = true) ->
-                out.attachments += fileName?.let(::readable) ?: "Unnamed"
-            part.isMimeType("text/html") -> if (out.html == null) out.html = textOf(part)
-            part.isMimeType("text/*") -> if (out.text == null) out.text = textOf(part)
-            part.isMimeType("multipart/*") -> {
-                val multipart = part.content as Multipart
-                for (i in 0 until multipart.count) collect(multipart.getBodyPart(i), out)
-            }
-            part.isMimeType("message/rfc822") -> out.attachments += "Forwarded mail"
-        }
-    }
-
-    /** Fällt bei unbekanntem Zeichensatz auf UTF-8 zurück, statt die Mail gar nicht zu zeigen. */
-    private fun textOf(part: Part): String =
-        runCatching { part.content as String }.getOrElse { part.inputStream.use { s -> s.readBytes().toString(Charsets.UTF_8) } }
-
-    private fun readable(value: String): String = runCatching { MimeUtility.decodeText(value) }.getOrDefault(value)
-
     private companion object {
         const val MAIN = "main"
         const val BACKGROUND = "background"
         const val RECENT_MS = 30_000L
     }
 
-    /** Verhindert, dass Gerätename oder lokale IP in der Message-ID landen. */
-    private class PrivateMessage(session: Session, private val domain: String) : MimeMessage(session) {
-        override fun updateMessageID() = setHeader("Message-ID", "<${UUID.randomUUID()}@$domain>")
-    }
+
 }

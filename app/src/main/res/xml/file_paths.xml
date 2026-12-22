@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nur heruntergeladene Anhänge dürfen an andere Apps gegeben werden. -->
+<paths><cache-path name="attachments" path="attachments/" /></paths>

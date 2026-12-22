@@ -1,13 +1,20 @@
 package com.xaytag.mail.ui
 
 import android.app.Application
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.xaytag.mail.core.Account
 import com.xaytag.mail.core.Auth
 import com.xaytag.mail.core.Box
 import com.xaytag.mail.core.Category
+import com.xaytag.mail.core.Attachment
 import com.xaytag.mail.core.Draft
+import com.xaytag.mail.core.DraftFile
 import com.xaytag.mail.core.ListKey
 import com.xaytag.mail.core.MailBody
 import com.xaytag.mail.core.MailHeader
@@ -16,20 +23,28 @@ import com.xaytag.mail.core.SortMode
 import com.xaytag.mail.core.SwipeAction
 import com.xaytag.mail.core.SwipeEffect
 import com.xaytag.mail.core.cleanPassword
-import com.xaytag.mail.core.htmlToText
+import com.xaytag.mail.core.continueDraft
+import com.xaytag.mail.core.forwardDraft
 import com.xaytag.mail.core.mailsFor
 import com.xaytag.mail.core.mergeLoaded
-import com.xaytag.mail.core.quote
-import com.xaytag.mail.core.replySubject
+import com.xaytag.mail.core.replyDraft
 import com.xaytag.mail.data.AccountStore
 import com.xaytag.mail.data.DeviceCode
+import com.xaytag.mail.data.Files
 import com.xaytag.mail.data.MailService
 import com.xaytag.mail.data.MicrosoftAuth
+import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import javax.mail.AuthenticationFailedException
 import javax.mail.internet.AddressException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,6 +80,9 @@ data class UiState(
     val screen: Screen = Screen.Inbox,
     val body: MailBody? = null,
     val draft: Draft? = null,
+    /** Stand beim Öffnen, um zu erkennen, ob etwas geändert wurde. */
+    val draftStart: Draft? = null,
+    val askSaveDraft: Boolean = false,
     val busy: Boolean = false,
     val deviceCode: DeviceCode? = null,
     val notice: Notice? = null,
@@ -87,6 +105,8 @@ private const val FRESH_MS = 30_000L
 class MailViewModel(app: Application) : AndroidViewModel(app) {
     private val store = AccountStore(app)
     private val service = MailService(store)
+    private val files = Files(app)
+    private var autosave: Job? = null
     private val limits = mutableMapOf<ListKey, Int>()
 
     /** Gerade verschobene Mails. Eine parallel laufende Aktualisierung soll sie nicht zurückbringen. */
@@ -119,7 +139,24 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { s ->
                 s.copy(lists = rest.toMap().filterKeys { key -> s.accounts.any { it.id == key.accountId } } + s.lists)
             }
+            restoreDraft()
             refresh()
+        }
+    }
+
+    /** Holt eine Mail zurück, die beim letzten Mal nicht fertig wurde. */
+    private suspend fun restoreDraft() {
+        val saved = io {
+            files.clearOpened()
+            files.loadDraft()
+        }
+        if (saved == null || account(saved.accountId) == null) {
+            if (state.value.draft == null) io { files.clearDraft() }
+            return
+        }
+        _state.update {
+            if (it.draft != null) it
+            else it.copy(screen = Screen.Compose(Screen.Inbox), draft = saved, notice = Notice("Your unfinished mail is back"))
         }
     }
 
@@ -322,48 +359,159 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     // --- Schreiben ---
 
-    fun compose() = _state.update { s ->
-        val sender = s.selected ?: s.accounts.firstOrNull()?.id ?: return@update s
-        s.copy(screen = Screen.Compose(s.screen), draft = Draft(sender))
+    fun compose() {
+        val s = state.value
+        startDraft(Draft(s.selected ?: s.accounts.firstOrNull()?.id ?: return))
     }
 
-    fun reply(mail: MailHeader, body: MailBody) = _state.update { s ->
-        val original = body.text ?: body.html?.let(::htmlToText).orEmpty()
-        s.copy(
-            screen = Screen.Compose(s.screen),
-            draft = Draft(
-                accountId = mail.accountId,
-                to = body.replyTo,
-                subject = replySubject(mail.subject),
-                text = quote(original, mail.fromName.ifBlank { mail.fromAddress }),
-                inReplyTo = body.messageId,
-                references = body.references,
-            ),
-        )
+    fun reply(mail: MailHeader, body: MailBody, all: Boolean) {
+        val account = account(mail.accountId) ?: return
+        startDraft(replyDraft(mail, body, setOf(account.email, account.smtpUser), all))
     }
 
-    fun edit(draft: Draft) = _state.update { it.copy(draft = draft) }
+    fun forward(mail: MailHeader, body: MailBody) = withFiles(mail, body) { copies ->
+        val date = Instant.ofEpochMilli(mail.dateMillis).atZone(ZoneId.systemDefault())
+            .format(DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.ENGLISH))
+        startDraft(forwardDraft(mail, body, date, copies))
+    }
+
+    fun continueWriting(mail: MailHeader, body: MailBody) = withFiles(mail, body) { startDraft(continueDraft(mail, body, it)) }
+
+    private fun startDraft(draft: Draft) = _state.update {
+        it.copy(screen = Screen.Compose(it.screen), draft = draft, draftStart = draft, askSaveDraft = false)
+    }
+
+    /** Holt erst alle Anhänge der Mail, damit sie wieder mitgeschickt werden können. */
+    private fun withFiles(mail: MailHeader, body: MailBody, then: (List<DraftFile>) -> Unit) {
+        val account = account(mail.accountId) ?: return
+        busy {
+            val copies = io {
+                body.attachments.map { a ->
+                    val file = files.forSending(a.name)
+                    service.download(account, mail, a.index, file)
+                    DraftFile(file.path, file.name, a.mimeType, file.length())
+                }
+            }
+            if ((state.value.screen as? Screen.Read)?.mail?.key == mail.key) then(copies)
+            else io { copies.forEach(files::remove) }
+        }
+    }
+
+    fun edit(change: (Draft) -> Draft) {
+        _state.update { s -> s.copy(draft = s.draft?.let(change)) }
+        autosave?.cancel()
+        autosave = viewModelScope.launch {
+            delay(400)
+            state.value.draft?.let { d -> io { files.saveDraft(d) } }
+        }
+    }
+
+    fun attach(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        busy {
+            val added = io { uris.map(files::import) }
+            edit { it.copy(files = it.files + added) }
+            if (state.value.draft?.files.orEmpty().sumOf { it.size } > 18_000_000) {
+                _state.update { it.copy(notice = Notice("These attachments are large. Many providers reject mails over 20 to 25 MB.")) }
+            }
+        }
+    }
+
+    fun detach(file: DraftFile) {
+        edit { it.copy(files = it.files - file) }
+        action { io { files.remove(file) } }
+    }
 
     fun send() {
         val draft = state.value.draft ?: return
         val account = account(draft.accountId) ?: return
-        if (state.value.busy) return
-        if (draft.to.isBlank()) {
+        if (draft.to.isBlank() && draft.cc.isBlank() && draft.bcc.isBlank()) {
             _state.update { it.copy(notice = Notice("Please enter a recipient")) }
             return
         }
-        _state.update { it.copy(busy = true) }
-        action(always = { _state.update { it.copy(busy = false) } }) {
+        busy {
             val warning = io { service.send(account, draft) }
+            finishDraft(draft, warning ?: "Sent")
             expire(account.id, Box.SENT)
-            _state.update {
-                it.copy(
-                    screen = (it.screen as? Screen.Compose)?.from ?: it.screen,
-                    draft = null,
-                    notice = Notice(warning ?: "Sent"),
-                )
-            }
         }
+    }
+
+    fun keepWriting() = _state.update { it.copy(askSaveDraft = false) }
+
+    fun saveDraft() {
+        val draft = state.value.draft ?: return
+        val account = account(draft.accountId) ?: return
+        _state.update { it.copy(askSaveDraft = false) }
+        busy {
+            // Klappt das nicht, bleibt die Mail offen und ist weiterhin auf dem Handy gesichert.
+            io { service.saveDraft(account, draft) }
+            finishDraft(draft, "Draft saved")
+        }
+    }
+
+    fun discardDraft() {
+        val draft = state.value.draft ?: return
+        action { finishDraft(draft, null, replaced = false) }
+    }
+
+    /** Schließt das Schreibfenster und räumt auf. Eine ältere Fassung auf dem Server kommt in den Papierkorb. */
+    private suspend fun finishDraft(draft: Draft, message: String?, replaced: Boolean = true) {
+        autosave?.cancelAndJoin()
+        io { files.clearDraft() }
+        val old = draft.replaces?.takeIf { replaced }
+        _state.update {
+            val from = (it.screen as? Screen.Compose)?.from ?: it.screen
+            it.copy(
+                screen = if (old != null) Screen.Inbox else from,
+                draft = null, draftStart = null, askSaveDraft = false,
+                notice = message?.let { m -> Notice(m) } ?: it.notice,
+            )
+        }
+        val oldAccount = old?.let { account(it.accountId) }
+        if (old != null && oldAccount != null) {
+            moved += old.key
+            _state.update { s -> s.copy(lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key == old.key } }) }
+            // Die neue Fassung ist schon sicher. Bleibt die alte liegen, ist sie höchstens doppelt da.
+            if (runCatching { io { service.move(oldAccount, old, Box.TRASH) } }.isFailure) moved -= old.key
+            expire(oldAccount.id, Box.TRASH)
+        }
+        expire(draft.accountId, Box.DRAFTS)
+        if (state.value.category == Category.DRAFTS) refresh()
+    }
+
+    // --- Anhänge ---
+
+    fun openAttachment(mail: MailHeader, attachment: Attachment) = busy {
+        val file = fetchAttachment(mail, attachment)
+        val app = getApplication<Application>()
+        val guessed = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
+        val type = if (attachment.mimeType == "application/octet-stream") guessed ?: attachment.mimeType else attachment.mimeType
+        val uri = FileProvider.getUriForFile(app, "com.xaytag.mail.files", file)
+        try {
+            app.startActivity(
+                Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION),
+            )
+        } catch (e: ActivityNotFoundException) {
+            _state.update { it.copy(notice = Notice("No app on this phone can open this file. You can still save it.")) }
+        }
+    }
+
+    fun saveAttachment(mail: MailHeader, attachment: Attachment, target: Uri) = busy {
+        val file = fetchAttachment(mail, attachment)
+        io { files.export(file, target) }
+        _state.update { it.copy(notice = Notice("Saved ${attachment.name}")) }
+    }
+
+    private suspend fun fetchAttachment(mail: MailHeader, attachment: Attachment): File {
+        val account = account(mail.accountId) ?: error("This account no longer exists")
+        return io { files.forOpening(attachment.name).also { service.download(account, mail, attachment.index, it) } }
+    }
+
+    private fun busy(block: suspend () -> Unit) {
+        if (state.value.busy) return
+        _state.update { it.copy(busy = true) }
+        action(always = { _state.update { it.copy(busy = false) } }, block = block)
     }
 
     // --- Konten ---
@@ -442,6 +590,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         }
         action {
             io {
+                if (files.loadDraft()?.accountId == account.id) files.clearDraft()
                 store.delete(account.id)
                 service.forget(account.id)
             }
@@ -453,10 +602,18 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun show(screen: Screen) = _state.update { it.copy(screen = screen) }
 
     fun back() {
+        state.value.let { s ->
+            // Nichts geändert: ohne Nachfrage schließen, aber Kopien und Sicherung trotzdem wegräumen.
+            if (s.screen is Screen.Compose && !s.busy && s.draft != null && s.draft == s.draftStart) return discardDraft()
+        }
         if (state.value.screen == Screen.AddAccount) setupJob?.cancel()
         _state.update {
             when (val s = it.screen) {
-                is Screen.Compose -> it.copy(screen = s.from, draft = null)
+                is Screen.Compose -> when {
+                    it.busy -> it
+                    it.draft != null && it.draft != it.draftStart -> it.copy(askSaveDraft = true)
+                    else -> it.copy(screen = s.from, draft = null)
+                }
                 Screen.AddAccount -> it.copy(screen = if (it.accounts.isEmpty()) Screen.AddAccount else Screen.Accounts)
                 // Im Posteingang führt "Zurück" erst zur normalen Ansicht.
                 Screen.Inbox -> it.copy(category = Category.INBOX, kept = emptyMap())

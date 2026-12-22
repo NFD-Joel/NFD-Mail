@@ -92,6 +92,35 @@ class CoreTest {
         c.failed(m.key)
         assertEquals(false, c.apply(listOf(m), 100)[0].read)
     }
+    private fun body(to: List<String>, cc: List<String>) = MailBody(
+        null, "Hallo", emptyList(), to.joinToString(", "), cc.joinToString(", "), "", to, cc, "bob@x.de", "<2@x>", null, "<1@x>",
+    )
+    @Test fun replyAllSkipsMyself() {
+        val b = body(listOf("Me@x.de", "eva@x.de"), listOf("EVA@x.de", "bob@x.de", "tim@x.de"))
+        val d = replyDraft(mails[0], b, setOf("me@x.de"), all = true)
+        assertEquals("bob@x.de" to "eva@x.de, tim@x.de", d.to to d.cc)
+        assertEquals("", replyDraft(mails[0], b, setOf("me@x.de"), all = false).cc)
+        assertEquals("<1@x> <2@x>", referencesFor(d))
+        assertEquals("<1@x> <2@x>", referencesFor(d.copy(references = "<1@x>\r\n <2@x>")))
+        assertEquals(null, referencesFor(Draft("a")))
+    }
+    @Test fun forwarding() {
+        val d = forwardDraft(mails[0].copy(subject = "Plan"), body(listOf("me@x.de"), emptyList()), "1 Jan", emptyList())
+        assertEquals("Fwd: Plan", d.subject)
+        assertEquals("", d.to)
+        assertEquals(null, d.inReplyTo)
+        assertEquals(true, "From: <Bob@x.de>\nDate: 1 Jan\nSubject: Plan\nTo: me@x.de\n\nHallo" in d.text)
+        assertEquals("Fwd: Plan", forwardDraft(mails[0].copy(subject = "Fwd: Plan"), body(emptyList(), emptyList()), "", emptyList()).subject)
+    }
+    @Test fun fileNames() {
+        assertEquals("_.._etc_passwd", safeFileName("/../etc/passwd"))
+        assertEquals("_etc", safeFileName("../etc"))
+        assertEquals("attachment", safeFileName(" .. "))
+        assertEquals("Rechnung März.pdf", safeFileName("Rechnung März.pdf"))
+        assertEquals("a_gpj.exe", safeFileName("a\u202Egpj.exe"))
+        assertEquals(true, safeFileName("x".repeat(300) + ".pdf").let { it.length <= 100 && it.endsWith(".pdf") })
+        assertEquals(listOf("999 B", "2 KB", "1.5 MB", ""), listOf(999L, 1500L, 1_560_000L, -1L).map(::formatSize))
+    }
     @Test fun reply() {
         assertEquals("Re: Hallo", replySubject("Hallo"))
         assertEquals("AW: Hallo", replySubject("AW: Hallo"))

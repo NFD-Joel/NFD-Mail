@@ -6,12 +6,18 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -21,9 +27,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -31,26 +39,32 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xaytag.mail.core.Box as MailBox
 import com.xaytag.mail.core.MailHeader
+import com.xaytag.mail.core.formatSize
 import com.xaytag.mail.core.htmlToText
 import java.time.Instant
 import java.time.ZoneId
@@ -69,7 +83,26 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
     var moveMenu by remember(mail.key) { mutableStateOf(false) }
     var webFailed by remember(mail.key) { mutableStateOf(false) }
     val body = state.body
+    var saving by rememberSaveable(mail.key) { mutableIntStateOf(-1) }
+    val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val attachment = state.body?.attachments?.getOrNull(saving)
+        if (uri != null && attachment != null) viewModel.saveAttachment(mail, attachment, uri)
+    }
     Scaffold(
+        bottomBar = {
+            Surface(tonalElevation = 3.dp) {
+                Row(Modifier.fillMaxWidth().navigationBarsPadding(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    val ready = body != null && !state.busy
+                    if (mail.box == MailBox.DRAFTS) {
+                        TextButton({ body?.let { viewModel.continueWriting(mail, it) } }, enabled = ready) { Text("Continue writing") }
+                    } else {
+                        TextButton({ body?.let { viewModel.reply(mail, it, all = false) } }, enabled = ready) { Text("Reply") }
+                        TextButton({ body?.let { viewModel.reply(mail, it, all = true) } }, enabled = ready) { Text("Reply all") }
+                        TextButton({ body?.let { viewModel.forward(mail, it) } }, enabled = ready) { Text("Forward") }
+                    }
+                }
+            }
+        },
         topBar = {
             TopAppBar(
                 title = {},
@@ -82,9 +115,6 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
                         IconButton(onClick = { viewModel.move(mail, MailBox.TRASH) }) {
                             Icon(Icons.Filled.Delete, contentDescription = "Move to Trash")
                         }
-                    }
-                    IconButton(onClick = { body?.let { viewModel.reply(mail, it) } }, enabled = body != null) {
-                        Icon(Icons.Filled.Edit, contentDescription = "Reply")
                     }
                     Box {
                         IconButton(onClick = { moveMenu = true }) {
@@ -107,6 +137,7 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
+            if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Text(mail.subject.ifBlank { "(No subject)" }, style = MaterialTheme.typography.titleLarge)
                 Text("${mail.fromName} <${mail.fromAddress}>".trim(), style = MaterialTheme.typography.bodyMedium)
@@ -115,8 +146,26 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
                         .format(DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.ENGLISH)),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (!body?.attachments.isNullOrEmpty()) {
-                    Text("Attachments: " + body?.attachments?.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+                if (!body?.cc.isNullOrBlank()) {
+                    Text(
+                        "Cc ${body?.cc}", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (body != null && body.attachments.isNotEmpty()) {
+                    Column(Modifier.padding(top = 8.dp).heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
+                        body.attachments.forEach { attachment ->
+                            FileRow(attachment.name, attachment.size, { viewModel.openAttachment(mail, attachment) }) {
+                                TextButton(
+                                    enabled = !state.busy,
+                                    onClick = {
+                                        saving = attachment.index
+                                        saveAs.launch(attachment.name)
+                                    },
+                                ) { Text("Save") }
+                            }
+                        }
+                    }
                 }
                 if (body?.html != null && !images && !webFailed) {
                     TextButton(onClick = { images = true }) { Text("Load remote images") }
@@ -131,6 +180,20 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FileRow(name: String, size: Long, onClick: (() -> Unit)?, action: @Composable () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).clickable(enabled = onClick != null) { onClick?.invoke() }.padding(vertical = 8.dp)) {
+            Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                formatSize(size), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        action()
     }
 }
 
@@ -186,12 +249,25 @@ private const val VIEWPORT = "<meta name=\"viewport\" content=\"width=device-wid
 fun ComposeScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHostState) {
     val draft = state.draft ?: return
     var senderMenu by remember { mutableStateOf(false) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { viewModel.attach(it) }
+    if (state.askSaveDraft) {
+        AlertDialog(
+            onDismissRequest = { viewModel.keepWriting() },
+            title = { Text("Save this mail as a draft?") },
+            text = { Text("You will find it in Drafts and can finish it later.") },
+            confirmButton = { TextButton(onClick = { viewModel.saveDraft() }) { Text("Save draft") } },
+            dismissButton = { TextButton(onClick = { viewModel.discardDraft() }) { Text("Discard") } },
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("New mail") },
                 navigationIcon = { BackButton { viewModel.back() } },
                 actions = {
+                    IconButton(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !state.busy) {
+                        Icon(Icons.Filled.Add, contentDescription = "Attach files")
+                    }
                     IconButton(onClick = { viewModel.send() }, enabled = !state.busy) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
                     }
@@ -203,6 +279,7 @@ fun ComposeScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHo
         Column(
             Modifier.padding(padding).imePadding().fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         ) {
+            if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Box {
                 TextButton(onClick = { senderMenu = true }) {
                     Text("From: " + state.accounts.firstOrNull { it.id == draft.accountId }?.email.orEmpty())
@@ -210,7 +287,7 @@ fun ComposeScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHo
                 DropdownMenu(expanded = senderMenu, onDismissRequest = { senderMenu = false }) {
                     state.accounts.forEach { account ->
                         DropdownMenuItem(text = { Text(account.email) }, onClick = {
-                            viewModel.edit(draft.copy(accountId = account.id))
+                            viewModel.edit { it.copy(accountId = account.id) }
                             senderMenu = false
                         })
                     }
@@ -218,19 +295,30 @@ fun ComposeScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHo
             }
             val email = KeyboardOptions(keyboardType = KeyboardType.Email)
             OutlinedTextField(
-                draft.to, { viewModel.edit(draft.copy(to = it)) }, Modifier.fillMaxWidth(),
+                draft.to, { v -> viewModel.edit { it.copy(to = v) } }, Modifier.fillMaxWidth(),
                 label = { Text("To (separate with commas)") }, keyboardOptions = email,
             )
             OutlinedTextField(
-                draft.cc, { viewModel.edit(draft.copy(cc = it)) }, Modifier.fillMaxWidth(),
+                draft.cc, { v -> viewModel.edit { it.copy(cc = v) } }, Modifier.fillMaxWidth(),
                 label = { Text("Cc") }, keyboardOptions = email,
             )
             OutlinedTextField(
-                draft.subject, { viewModel.edit(draft.copy(subject = it)) }, Modifier.fillMaxWidth(),
-                label = { Text("Subject") }, singleLine = true,
+                draft.bcc, { v -> viewModel.edit { it.copy(bcc = v) } }, Modifier.fillMaxWidth(),
+                label = { Text("Bcc") }, keyboardOptions = email,
             )
             OutlinedTextField(
-                draft.text, { viewModel.edit(draft.copy(text = it)) },
+                draft.subject, { v -> viewModel.edit { it.copy(subject = v) } }, Modifier.fillMaxWidth(),
+                label = { Text("Subject") }, singleLine = true,
+            )
+            draft.files.forEach { file ->
+                FileRow(file.name, file.size, null) {
+                    IconButton(onClick = { viewModel.detach(file) }, enabled = !state.busy) {
+                        Icon(Icons.Filled.Close, contentDescription = "Remove attachment")
+                    }
+                }
+            }
+            OutlinedTextField(
+                draft.text, { v -> viewModel.edit { it.copy(text = v) } },
                 Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 240.dp), label = { Text("Message") },
             )
         }

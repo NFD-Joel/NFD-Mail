@@ -110,21 +110,17 @@ data class MailHeader(
 data class MailBody(
     val html: String?,
     val text: String?,
-    val attachments: List<String>,
+    val attachments: List<Attachment>,
+    /** Empfänger so, wie sie in ein Adressfeld gehören. */
     val to: String,
+    val cc: String,
+    val bcc: String,
+    val toAll: List<String>,
+    val ccAll: List<String>,
     val replyTo: String,
     val messageId: String?,
+    val inReplyTo: String?,
     val references: String?,
-)
-
-data class Draft(
-    val accountId: String,
-    val to: String = "",
-    val cc: String = "",
-    val subject: String = "",
-    val text: String = "",
-    val inReplyTo: String? = null,
-    val references: String? = null,
 )
 
 /**
