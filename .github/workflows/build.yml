@@ -1,0 +1,42 @@
+name: APK bauen
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Eigenen Schlüssel laden (falls hinterlegt)
+        if: env.KEYSTORE_B64 != ''
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - name: Testen und bauen
+        run: gradle testReleaseUnitTest assembleRelease --stacktrace
+      - name: Berechtigungen prüfen (nur Internet erlaubt)
+        run: |
+          TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$TOOLS/aapt2" dump permissions app/build/outputs/apk/release/app-release.apk | tee permissions.txt
+          if grep "^uses-permission" permissions.txt | grep -vE "android.permission.INTERNET|com.xaytag.mail.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"; then
+            echo "Eine Bibliothek hat eine unerwartete Berechtigung eingebaut"; exit 1
+          fi
+      - name: Als Release veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk "NFD-Mail-0.1.${GITHUB_RUN_NUMBER}.apk"
+          gh release create "v0.1.${GITHUB_RUN_NUMBER}" "NFD-Mail-0.1.${GITHUB_RUN_NUMBER}.apk" --target "$GITHUB_SHA" --title "NFD Mail 0.1.${GITHUB_RUN_NUMBER}" --notes "Automatisch gebaut"

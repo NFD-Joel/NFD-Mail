@@ -1,0 +1,130 @@
+package com.xaytag.mail.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.xaytag.mail.core.Account
+import com.xaytag.mail.core.MailHeader
+import com.xaytag.mail.core.Provider
+import com.xaytag.mail.core.Security
+import com.xaytag.mail.core.Server
+import com.xaytag.mail.core.SortMode
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Konten, Einstellungen und Mail-Cache. Passwörter liegen verschlüsselt, der Schlüssel im Android Keystore. */
+class AccountStore(context: Context) {
+    private val prefs = context.getSharedPreferences("accounts", Context.MODE_PRIVATE)
+    private val secrets = context.getSharedPreferences("secrets", Context.MODE_PRIVATE)
+    private val cacheDir = File(context.filesDir, "headers").apply { mkdirs() }
+
+    fun accounts(): List<Account> {
+        val array = JSONArray(prefs.getString("list", "[]"))
+        return (0 until array.length()).map { accountFrom(array.getJSONObject(it)) }
+    }
+
+    fun save(accounts: List<Account>) {
+        val array = JSONArray()
+        accounts.forEach { array.put(toJson(it)) }
+        prefs.edit().putString("list", array.toString()).commit()
+    }
+
+    fun delete(id: String) {
+        save(accounts().filterNot { it.id == id })
+        secrets.edit().remove(id).commit()
+        cacheFile(id).delete()
+    }
+
+    fun sortMode(view: String): SortMode =
+        SortMode.entries.firstOrNull { it.name == prefs.getString("sort:$view", null) } ?: SortMode.DATE
+
+    fun setSortMode(view: String, mode: SortMode) = prefs.edit().putString("sort:$view", mode.name).apply()
+
+    fun secret(id: String): String {
+        val raw = Base64.decode(secrets.getString(id, null) ?: error("Kein Passwort gespeichert"), Base64.NO_WRAP)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, raw, 0, IV_SIZE))
+        return String(cipher.doFinal(raw, IV_SIZE, raw.size - IV_SIZE), Charsets.UTF_8)
+    }
+
+    fun setSecret(id: String, value: String) {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val out = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        secrets.edit().putString(id, Base64.encodeToString(out, Base64.NO_WRAP)).commit()
+    }
+
+    @Synchronized
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return generator.generateKey()
+    }
+
+    private fun cacheFile(id: String) = File(cacheDir, "$id.json")
+
+    fun cachedHeaders(id: String): List<MailHeader> = runCatching {
+        val array = JSONArray(cacheFile(id).readText())
+        (0 until array.length()).map { i ->
+            val o = array.getJSONObject(i)
+            MailHeader(
+                id, o.getLong("v"), o.getLong("u"), o.getString("n"), o.getString("f"),
+                o.getString("s"), o.getLong("d"), o.getBoolean("r"),
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    fun cacheHeaders(id: String, mails: List<MailHeader>) {
+        val array = JSONArray()
+        mails.forEach {
+            array.put(
+                JSONObject().put("v", it.uidValidity).put("u", it.uid).put("n", it.fromName).put("f", it.fromAddress)
+                    .put("s", it.subject).put("d", it.dateMillis).put("r", it.read),
+            )
+        }
+        cacheFile(id).writeText(array.toString())
+    }
+
+    private fun toJson(a: Account) = JSONObject()
+        .put("id", a.id).put("provider", a.provider.name).put("name", a.name).put("email", a.email)
+        .put("imapUser", a.imapUser).put("smtpUser", a.smtpUser).put("clientId", a.clientId)
+        .put("imap", toJson(a.imap)).put("smtp", toJson(a.smtp))
+
+    private fun toJson(s: Server) = JSONObject().put("host", s.host).put("port", s.port).put("security", s.security.name)
+
+    private fun accountFrom(o: JSONObject) = Account(
+        id = o.getString("id"),
+        provider = Provider.valueOf(o.getString("provider")),
+        name = o.getString("name"),
+        email = o.getString("email"),
+        imapUser = o.getString("imapUser"),
+        smtpUser = o.getString("smtpUser"),
+        imap = serverFrom(o.getJSONObject("imap")),
+        smtp = serverFrom(o.getJSONObject("smtp")),
+        clientId = o.optString("clientId"),
+    )
+
+    private fun serverFrom(o: JSONObject) =
+        Server(o.getString("host"), o.getInt("port"), Security.valueOf(o.getString("security")))
+
+    private companion object {
+        const val KEY_ALIAS = "mail-secrets"
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val IV_SIZE = 12
+    }
+}
