@@ -77,7 +77,10 @@ object MailFormat {
         fun recipients(type: Message.RecipientType, value: String) {
             if (value.isBlank()) return
             try {
-                message.setRecipients(type, InternetAddress.parse(value, true))
+                val parsed = InternetAddress.parse(value, true)
+                // Die Bibliothek übernimmt Umlaute in Namen sonst unkodiert, sie kämen verstümmelt an.
+                parsed.forEach { address -> address.personal?.let { address.setPersonal(it, "UTF-8") } }
+                message.setRecipients(type, parsed)
             } catch (e: AddressException) {
                 if (strict) throw e
                 val line = value.map { if (it < ' ') ' ' else it }.joinToString("")
