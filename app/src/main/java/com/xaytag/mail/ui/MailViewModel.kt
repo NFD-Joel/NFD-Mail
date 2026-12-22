@@ -267,6 +267,8 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             insert(current)
         }) {
             val result = io { service.move(account, current, to) }
+            expire(account.id, to)
+            result?.let(::insert)
             _state.update { it.copy(notice = Notice("Moved to ${to.label}", result?.let { m -> Undo(m, mail.box) })) }
             saveCache(account.id)
         }
@@ -280,9 +282,15 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { s ->
                 s.copy(lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key == undo.mail.key } })
             }
+            expire(account.id, undo.to)
             if (restored != null) insert(restored) else refresh()
             saveCache(account.id)
         }
+    }
+
+    /** Dieser Ordner hat sich geändert und wird beim nächsten Öffnen neu geladen. */
+    private fun expire(accountId: String, box: Box) {
+        loadedAt.keys.removeAll { it.accountId == accountId && it.category.box == box }
     }
 
     /** Setzt eine Mail in alle bereits geladenen Listen, in die sie gehört. */
@@ -331,6 +339,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(busy = true) }
         action(always = { _state.update { it.copy(busy = false) } }) {
             val warning = io { service.send(account, draft) }
+            expire(account.id, Box.SENT)
             _state.update {
                 it.copy(
                     screen = (it.screen as? Screen.Compose)?.from ?: it.screen,

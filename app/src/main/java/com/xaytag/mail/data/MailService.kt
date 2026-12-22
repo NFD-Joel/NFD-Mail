@@ -236,6 +236,8 @@ class MailService(private val accounts: AccountStore) {
             val recent = System.currentTimeMillis() - (lastUsed[key] ?: 0) < RECENT_MS
             val store = stores[key]?.takeIf { recent || it.isConnected }
                 ?: openStore(account, credential(account)).also { stores[key] = it }
+            // Schlägt etwas fehl, wird die Verbindung beim nächsten Mal wieder geprüft.
+            lastUsed.remove(key)
             block(store).also { lastUsed[key] = System.currentTimeMillis() }
         }
     }
@@ -246,7 +248,9 @@ class MailService(private val accounts: AccountStore) {
         val reused = stores.containsKey(key)
         return try {
             connected(account, lane, block)
-        } catch (e: MessagingException) {
+        } catch (e: Exception) {
+            // IllegalStateException meldet die Bibliothek, wenn der Server die Verbindung geschlossen hat.
+            if (e !is MessagingException && e !is IllegalStateException) throw e
             if (e is FolderNotFoundException) {
                 Box.entries.forEach { accounts.setFolderName(account.id, it, null) }
             } else if (!reused || e is AuthenticationFailedException) {
