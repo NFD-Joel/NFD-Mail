@@ -202,7 +202,12 @@ class MailService(private val accounts: AccountStore) {
         }
     }
 
-    fun forget(    // --- Verbindung ---
+    fun forget(accountId: String) {
+        tokens.remove(accountId)
+        listOf(MAIN, BACKGROUND).forEach { drop("$accountId/$it") }
+    }
+
+    // --- Verbindung ---
 
     private fun <T> connected(account: Account, lane: String = MAIN, block: (IMAPStore) -> T): T {
         val key = "${account.id}/$lane"
@@ -327,6 +332,4 @@ class MailService(private val accounts: AccountStore) {
         const val BACKGROUND = "background"
         const val RECENT_MS = 30_000L
     }
-
-
 }
