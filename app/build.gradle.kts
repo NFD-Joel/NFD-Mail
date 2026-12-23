@@ -51,7 +51,9 @@ android {
 }
 
 tasks.withType<Test>().configureEach {
-    testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+    testLogging {
+        showStandardStreams = true
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
 
 dependencies {
@@ -65,4 +67,10 @@ dependencies {
     implementation("com.sun.mail:android-mail:1.6.7")
     implementation("com.sun.mail:android-activation:1.6.7")
     testImplementation("junit:junit:4.13.2")
+    // Test-Mailserver. Die Mail-Bibliothek kommt von oben, sonst wäre sie doppelt da.
+    testImplementation("com.icegreen:greenmail:1.6.15") {
+        exclude(group = "com.sun.mail")
+        exclude(group = "jakarta.activation")
+        exclude(group = "com.sun.activation")
+    }
 }

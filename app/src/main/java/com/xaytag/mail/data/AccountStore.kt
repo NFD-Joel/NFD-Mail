@@ -24,7 +24,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Konten, Einstellungen und Mail-Cache. Passwörter liegen verschlüsselt, der Schlüssel im Android Keystore. */
-class AccountStore(context: Context) {
+class AccountStore(context: Context) : AccountData {
     private val prefs = context.getSharedPreferences("accounts", Context.MODE_PRIVATE)
     private val secrets = context.getSharedPreferences("secrets", Context.MODE_PRIVATE)
     private val cacheDir = File(context.filesDir, "headers").apply { mkdirs() }
@@ -50,15 +50,21 @@ class AccountStore(context: Context) {
     }
 
     /** Name des Ordners auf dem Server. Gespeichert, damit die App ihn nicht bei jedem Start suchen muss. */
-    fun folderName(id: String, box: Box): String? = prefs.getString("folder:$id/${box.name}", null)
+    override fun folderName(id: String, box: Box): String? = prefs.getString("folder:$id/${box.name}", null)
 
-    fun setFolderName(id: String, box: Box, name: String?) =
+    override fun setFolderName(id: String, box: Box, name: String?) {
         prefs.edit().putString("folder:$id/${box.name}", name).apply()
+    }
 
     fun sortMode(view: String): SortMode =
         SortMode.entries.firstOrNull { it.name == prefs.getString("sort:$view", null) } ?: SortMode.DATE
 
     fun setSortMode(view: String, mode: SortMode) = prefs.edit().putString("sort:$view", mode.name).apply()
+
+    /** Anhänge schon beim Lesen einer Mail laden, damit sie sich sofort öffnen. */
+    var preloadFiles: Boolean
+        get() = prefs.getBoolean("preloadFiles", true)
+        set(value) = prefs.edit().putBoolean("preloadFiles", value).apply()
 
     fun swipeRight() = swipe("swipeRight", SwipeAction.TOGGLE_READ)
     fun swipeLeft() = swipe("swipeLeft", SwipeAction.TRASH)
@@ -69,14 +75,14 @@ class AccountStore(context: Context) {
     private fun swipe(key: String, default: SwipeAction): SwipeAction =
         SwipeAction.entries.firstOrNull { it.name == prefs.getString(key, null) } ?: default
 
-    fun secret(id: String): String {
+    override fun secret(id: String): String {
         val raw = Base64.decode(secrets.getString(id, null) ?: error("No password saved"), Base64.NO_WRAP)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, raw, 0, IV_SIZE))
         return String(cipher.doFinal(raw, IV_SIZE, raw.size - IV_SIZE), Charsets.UTF_8)
     }
 
-    fun setSecret(id: String, value: String) {
+    override fun setSecret(id: String, value: String) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val out = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))

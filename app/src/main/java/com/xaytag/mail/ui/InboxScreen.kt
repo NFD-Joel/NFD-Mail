@@ -37,6 +37,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -133,6 +134,13 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
+            state.uploads.values.firstOrNull()?.let { label ->
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(
+                    "$label Keep the app open.", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             AccountChips(state, colors, viewModel)
             CategoryChips(state, viewModel)
             state.errors.forEach { (id, error) ->

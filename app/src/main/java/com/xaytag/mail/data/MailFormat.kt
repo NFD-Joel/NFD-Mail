@@ -40,6 +40,7 @@ object MailFormat {
 
     fun read(message: MimeMessage, mail: MailHeader): MailBody {
         val content = collect(message)
+        val draft = mail.box == Box.DRAFTS
         return MailBody(
             html = content.html,
             text = content.text,
@@ -49,9 +50,9 @@ object MailFormat {
                 val type = runCatching { part.contentType.substringBefore(';').trim().lowercase() }.getOrNull()
                 Attachment(i, name, type?.ifBlank { null } ?: "application/octet-stream", size)
             },
-            to = field(message, Message.RecipientType.TO),
-            cc = field(message, Message.RecipientType.CC),
-            bcc = field(message, Message.RecipientType.BCC),
+            to = field(message, Message.RecipientType.TO, draft),
+            cc = field(message, Message.RecipientType.CC, draft),
+            bcc = field(message, Message.RecipientType.BCC, draft),
             toAll = addresses(message, Message.RecipientType.TO).mapNotNull { it.address },
             ccAll = addresses(message, Message.RecipientType.CC).mapNotNull { it.address },
             replyTo = if (mail.box == Box.SENT) mail.toAddress
@@ -66,9 +67,10 @@ object MailFormat {
         runCatching { message.getRecipients(type)?.filterIsInstance<InternetAddress>() }.getOrNull().orEmpty()
 
     /** Unfertige Adressen in Entwürfen lassen sich nicht zerlegen. Dann kommt der Text so zurück, wie er ist. */
-    private fun field(message: MimeMessage, type: Message.RecipientType): String =
+    private fun field(message: MimeMessage, type: Message.RecipientType, draft: Boolean): String =
         addresses(message, type).joinToString(", ") { it.toUnicodeString() }.ifBlank {
-            message.getHeader(type.toString(), ", ")?.let { readable(MimeUtility.unfold(it)) }.orEmpty()
+            // Jede Kopfzeile ist eine eigene Anfrage an den Server, also nur wenn nötig.
+            if (!draft) "" else message.getHeader(type.toString(), ", ")?.let { readable(MimeUtility.unfold(it)) }.orEmpty()
         }
 
     fun build(session: Session, account: Account, draft: Draft, strict: Boolean): MimeMessage {
@@ -118,18 +120,24 @@ object MailFormat {
         val attachments = mutableListOf<Pair<Part, String>>()
     }
 
-    fun collect(part: Part): Content = Content().also { collect(part, it) }
+    fun collect(part: Part): Content = Content().also { collect(part, it, texts = true) }
 
-    private fun collect(part: Part, out: Content) {
+    /** Nur die Anhänge suchen, ohne die Texte vom Server zu laden. */
+    fun structure(part: Part): Content = Content().also { collect(part, it, texts = false) }
+
+    /** Meldet ungültige Empfänger, bevor irgendetwas gesendet wird. */
+    fun checkRecipients(draft: Draft) = listOf(draft.to, draft.cc, draft.bcc).forEach { InternetAddress.parse(it, true) }
+
+    private fun collect(part: Part, out: Content, texts: Boolean) {
         val fileName = part.fileName
         when {
             fileName != null || Part.ATTACHMENT.equals(part.disposition, ignoreCase = true) ->
                 out.attachments += part to safeFileName(fileName?.let(::readable) ?: "Unnamed")
-            part.isMimeType("text/html") -> if (out.html == null) out.html = textOf(part)
-            part.isMimeType("text/*") -> if (out.text == null) out.text = textOf(part)
+            part.isMimeType("text/html") -> if (texts && out.html == null) out.html = textOf(part)
+            part.isMimeType("text/*") -> if (texts && out.text == null) out.text = textOf(part)
             part.isMimeType("multipart/*") -> {
                 val multipart = part.content as Multipart
-                for (i in 0 until multipart.count) collect(multipart.getBodyPart(i), out)
+                for (i in 0 until multipart.count) collect(multipart.getBodyPart(i), out, texts)
             }
             part.isMimeType("message/rfc822") -> out.attachments += part to "Forwarded mail.eml"
         }

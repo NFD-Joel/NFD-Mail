@@ -17,6 +17,8 @@ data class Draft(
     val files: List<DraftFile> = emptyList(),
     /** Entwurf auf dem Server, den dieser hier ersetzt. */
     val replaces: MailHeader? = null,
+    /** Kennung der Sicherung auf dem Handy. */
+    val id: String = "",
 )
 
 private fun original(body: MailBody): String = body.text ?: body.html?.let(::htmlToText).orEmpty()

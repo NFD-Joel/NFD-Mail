@@ -13,14 +13,29 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Sichert die Mail, an der man gerade schreibt, samt Anhängen. So übersteht sie auch einen Absturz. */
+/** Sichert unfertige und gerade gesendete Mails samt Anhängen. So überstehen sie auch einen Absturz. */
 class Files(private val context: Context) {
-    private val draftFile = File(context.filesDir, "draft.json")
+    private val drafts = File(context.filesDir, "drafts")
+    private val oldDraft = File(context.filesDir, "draft.json")
     private val outbox = File(context.filesDir, "outbox")
     private val opened = File(context.cacheDir, "attachments")
 
-    /** Leere Datei für einen Anhang, der nur angesehen oder gespeichert wird. */
-    fun forOpening(name: String): File = create(opened, name)
+    /** Anhang zum Ansehen. Wird nur beim ersten Mal mit [load] geholt. */
+    fun cached(mailKey: String, index: Int, name: String, load: (File) -> Unit): File {
+        val folder = File(File(opened, UUID.nameUUIDFromBytes(mailKey.toByteArray()).toString()), "$index")
+        val file = File(folder, safeFileName(name))
+        if (file.exists()) return file
+        folder.mkdirs()
+        // Erst fertig laden, dann umbenennen. Ein abgebrochener Download gilt so nie als vollständig.
+        val partial = File(folder.path + ".part")
+        try {
+            load(partial)
+            check(partial.renameTo(file)) { "This file cannot be stored" }
+        } finally {
+            partial.delete()
+        }
+        return file
+    }
 
     /** Leere Datei für einen Anhang, der mitgeschickt wird. */
     fun forSending(name: String): File = create(outbox, name)
@@ -57,19 +72,31 @@ class Files(private val context: Context) {
         d.files.forEach {
             files.put(JSONObject().put("path", it.path).put("name", it.name).put("mime", it.mimeType).put("size", it.size))
         }
-        val o = JSONObject().put("account", d.accountId).put("to", d.to).put("cc", d.cc).put("bcc", d.bcc)
+        val o = JSONObject().put("id", d.id).put("account", d.accountId).put("to", d.to).put("cc", d.cc).put("bcc", d.bcc)
             .put("subject", d.subject).put("text", d.text).put("files", files)
             .put("inReplyTo", d.inReplyTo.orEmpty()).put("references", d.references.orEmpty())
         d.replaces?.let { o.put("validity", it.uidValidity).put("uid", it.uid) }
         // Erst daneben schreiben, dann tauschen: ein Absturz mittendrin zerstört die alte Fassung nicht.
-        val temporary = File(draftFile.path + ".tmp")
+        drafts.mkdirs()
+        val temporary = File(drafts, "${d.id}.tmp")
         temporary.writeText(o.toString())
-        temporary.renameTo(draftFile)
+        temporary.renameTo(File(drafts, "${d.id}.json"))
     }
 
+    /** Alle gesicherten Mails, die neueste zuerst. Räumt dabei verwaiste Anhänge weg. */
     @Synchronized
-    fun loadDraft(): Draft? = runCatching {
-        val o = JSONObject(draftFile.readText())
+    fun loadDrafts(): List<Draft> {
+        load(oldDraft)?.let { saveDraft(it) }
+        oldDraft.delete()
+        val all = drafts.listFiles { f -> f.extension == "json" }.orEmpty()
+            .sortedByDescending { it.lastModified() }.mapNotNull(::load)
+        val used = all.flatMap { d -> d.files.map { File(it.path).parentFile } }.toSet()
+        outbox.listFiles().orEmpty().filter { it !in used }.forEach { it.deleteRecursively() }
+        return all
+    }
+
+    private fun load(file: File): Draft? = runCatching {
+        val o = JSONObject(file.readText())
         val files = o.getJSONArray("files")
         val account = o.getString("account")
         Draft(
@@ -84,12 +111,12 @@ class Files(private val context: Context) {
             replaces = if (o.has("uid")) {
                 MailHeader(account, o.getLong("validity"), o.getLong("uid"), "", "", "", 0, true, Box.DRAFTS)
             } else null,
+            id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
         )
     }.getOrNull()
 
     @Synchronized
-    fun clearDraft() {
-        draftFile.delete()
-        outbox.deleteRecursively()
-    }
+    fun forgetDraft(draft: Draft) { File(drafts, "${draft.id}.json").delete() }
+
+    fun removeFiles(draft: Draft) = draft.files.forEach(::remove)
 }

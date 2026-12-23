@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -81,6 +82,12 @@ fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
             Heading("Swipe gestures")
             SwipePicker("Swipe right", state.swipeRight) { viewModel.setSwipes(it, state.swipeLeft) }
             SwipePicker("Swipe left", state.swipeLeft) { viewModel.setSwipes(state.swipeRight, it) }
+            Heading("Attachments")
+            ListItem(
+                headlineContent = { Text("Load attachments in advance") },
+                supportingContent = { Text("They open right away, but use more data. Up to 15 MB per mail.") },
+                trailingContent = { Switch(state.preloadFiles, { viewModel.setPreloadFiles(it) }) },
+            )
             Heading("Accounts")
             state.accounts.forEach { account ->
                 val canEdit = account.provider.auth == Auth.PASSWORD
