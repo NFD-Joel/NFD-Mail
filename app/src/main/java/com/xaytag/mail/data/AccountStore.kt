@@ -7,6 +7,7 @@ import android.util.Base64
 import com.xaytag.mail.core.Account
 import com.xaytag.mail.core.Box
 import com.xaytag.mail.core.Category
+import com.xaytag.mail.core.Contact
 import com.xaytag.mail.core.ListKey
 import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.Provider
@@ -47,6 +48,7 @@ class AccountStore(context: Context) : AccountData {
         val names = prefs.edit()
         Box.entries.forEach { names.remove("folder:$id/${it.name}") }
         names.remove("hiddenUnread:$id")
+        names.remove("signature:$id")
         names.commit()
         Category.entries.forEach { cacheFile(ListKey(id, it)).delete() }
     }
@@ -79,6 +81,38 @@ class AccountStore(context: Context) : AccountData {
     var compact: Boolean
         get() = prefs.getBoolean("compact", false)
         set(value) = prefs.edit().putBoolean("compact", value).apply()
+
+    fun signature(id: String): String = prefs.getString("signature:$id", null).orEmpty()
+
+    fun setSignature(id: String, text: String) = prefs.edit().putString("signature:$id", text).apply()
+
+    /** Sekunden, in denen man das Senden noch zurückholen kann. */
+    var undoSeconds: Int
+        get() = prefs.getInt("undoSeconds", 10)
+        set(value) = prefs.edit().putInt("undoSeconds", value).apply()
+
+    /** Bisherige Empfänger, für Vorschläge beim Schreiben. Bleibt auf dem Handy. */
+    fun recipients(): List<Contact> = runCatching {
+        val array = JSONArray(prefs.getString("recipients", "[]"))
+        (0 until array.length()).map { array.getJSONObject(it) }
+            .map { Contact(it.getString("name"), it.getString("address"), it.getInt("score")) }
+    }.getOrDefault(emptyList())
+
+    @Synchronized
+    fun rememberRecipients(new: List<Contact>) {
+        val known = recipients().associateBy { it.address.lowercase() }.toMutableMap()
+        // Neu dazugekommene ans Ende, damit beim Kürzen die ältesten herausfallen.
+        new.forEach { contact ->
+            val old = known.remove(contact.address.lowercase())
+            known[contact.address.lowercase()] =
+                Contact(contact.name.ifBlank { old?.name.orEmpty() }, contact.address, (old?.score ?: 0) + contact.score)
+        }
+        val array = JSONArray()
+        known.values.toList().takeLast(500).forEach {
+            array.put(JSONObject().put("name", it.name).put("address", it.address).put("score", it.score))
+        }
+        prefs.edit().putString("recipients", array.toString()).apply()
+    }
 
     var lock: Boolean
         get() = prefs.getBoolean("lock", false)

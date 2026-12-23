@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.xaytag.mail.core.Account
@@ -65,6 +66,7 @@ import java.util.UUID
 fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHostState) {
     var removing by remember { mutableStateOf<Account?>(null) }
     var editing by remember { mutableStateOf<Account?>(null) }
+    var signing by remember { mutableStateOf<Account?>(null) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -104,6 +106,19 @@ fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
             Heading("Swipe gestures")
             SwipePicker("Swipe right", state.swipeRight) { viewModel.setSwipes(it, state.swipeLeft) }
             SwipePicker("Swipe left", state.swipeLeft) { viewModel.setSwipes(state.swipeRight, it) }
+            Heading("Writing")
+            val waits = listOf(0, 5, 10, 20)
+            fun wait(seconds: Int) = if (seconds == 0) "Off, send right away" else "$seconds seconds"
+            Picker("Time to undo sending", wait(state.undoSeconds), waits.map(::wait)) { viewModel.setUndoSeconds(waits[it]) }
+            state.accounts.forEach { account ->
+                ListItem(
+                    modifier = Modifier.clickable { signing = account },
+                    headlineContent = { Text(if (state.accounts.size > 1) "Signature for ${account.email}" else "Signature") },
+                    supportingContent = {
+                        Text(state.signatures[account.id].orEmpty().ifEmpty { "None" }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    },
+                )
+            }
             Heading("Security")
             val confirm = LocalConfirmOwner.current
             ListItem(
@@ -141,6 +156,23 @@ fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
                 )
             }
         }
+    }
+    signing?.let { account ->
+        var text by rememberSaveable(account.id) { mutableStateOf(state.signatures[account.id].orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { signing = null },
+            title = { Text("Signature") },
+            text = {
+                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(account.email) }, minLines = 3, maxLines = 8)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.setSignature(account, text)
+                    signing = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { signing = null }) { Text("Cancel") } },
+        )
     }
     editing?.let { account ->
         var password by remember(account.id) { mutableStateOf("") }

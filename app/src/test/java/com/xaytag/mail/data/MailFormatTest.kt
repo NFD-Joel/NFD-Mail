@@ -80,6 +80,15 @@ class MailFormatTest {
         assertEquals("eva@", MailFormat.read(parse(raw(draft, strict = false)), header).to)
     }
 
+    @Test fun suggestionsMakeValidRecipients() {
+        val contact = com.xaytag.mail.core.Contact("Müller, \"Hans\"", "hans@x.de", 1)
+        val draft = com.xaytag.mail.core.tidyRecipients(Draft("a", to = com.xaytag.mail.core.complete("eva@x.de, ha", contact), text = "x"))
+        val found = MailFormat.recipients(draft)
+        assertEquals(listOf("eva@x.de", "hans@x.de"), found.map { it.address })
+        assertEquals("Müller, \"Hans\"", found[1].name)
+        MailFormat.checkRecipients(draft)
+    }
+
     @Test fun messageIdHidesDevice() {
         assertTrue(MailFormat.build(session, account, Draft("a", to = "eva@x.de"), true).messageID.endsWith("@x.de>"))
     }

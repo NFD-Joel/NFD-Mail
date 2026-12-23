@@ -183,6 +183,32 @@ class CoreTest {
         assertEquals("xn--pypal-4ve.com" to 3, odd.site to odd.warnings.size)
         assertEquals(2, inspectLink("http://192.168.0.5/x", null).warnings.size)
     }
+    @Test fun contacts() {
+        val sent = mail(1, 1, "me@x.de", true).copy(box = Box.SENT, toName = "Ana Sosa", toAddress = "ana@x.de")
+        val got = mail(2, 2, "ANA@x.de", true); val robot = mail(3, 3, "no-reply@shop.de", true)
+        val spam = mail(4, 4, "x@spam.de", true).copy(box = Box.SPAM); val hans = mail(5, 5, "hans@x.de", true).copy(fromName = "Müller, Hans")
+        val all = contactsFrom(listOf(sent, got, robot, spam, hans), listOf(Contact("", "tim@firma.de", 6)), setOf("me@x.de"))
+        assertEquals(listOf("tim@firma.de", "ana@x.de", "hans@x.de"), all.map { it.address })
+        assertEquals(Contact("Ana Sosa", "ana@x.de", 4), all[1])
+        fun found(field: String) = suggest(field, all).map { it.address }
+        assertEquals(listOf("ana@x.de"), found("sos"))
+        assertEquals(listOf("tim@firma.de"), found("ana@x.de, fir"))
+        assertEquals(emptyList<String>(), found("ana@x.de, an"))
+        assertEquals(emptyList<String>(), found("a"))
+        assertEquals("\"Müller, Hans\" <hans@x.de>, ", complete("ha", all[2]))
+        assertEquals("\"Müller, Hans\" <hans@x.de>, Ana Sosa <ana@x.de>, ", complete("\"Müller, Hans\" <hans@x.de>, an", all[1]))
+        assertEquals("a@x.de", tidyRecipients(Draft("a", to = "a@x.de, ")).to)
+    }
+    @Test fun signatures() {
+        assertEquals("Hallo\n\nJo", withSignature("Hallo\n", " Jo \n"))
+        assertEquals("Hallo", withSignature("Hallo", " "))
+        val reply = "Ja." + quote("Passt das?", "Ana")
+        assertEquals("Ja.\n\nJo\n\nAna wrote:\n> Passt das?", withSignature(reply, "Jo"))
+        val below = quote("Passt das?", "Ana") + "\n\nJa."
+        assertEquals(true, withSignature(below, "Jo").endsWith("Ja.\n\nJo"))
+        val forward = forwardDraft(mails[0], body(emptyList(), emptyList()), "1 Jan", emptyList()).text
+        assertEquals(true, withSignature("Schau mal$forward", "Jo").startsWith("Schau mal\n\nJo\n\n---------- Forwarded"))
+    }
     @Test fun fileNames() {
         assertEquals("_.._etc_passwd", safeFileName("/../etc/passwd"))
         assertEquals("_etc", safeFileName("../etc"))

@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import com.xaytag.mail.core.Category
 import com.xaytag.mail.core.ThemeMode
 import com.xaytag.mail.data.UnreadWidget
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MailViewModel by viewModels()
@@ -99,6 +100,16 @@ class MainActivity : ComponentActivity() {
                 val snackbar = remember { SnackbarHostState() }
                 LaunchedEffect(state.notice) {
                     state.notice?.let { notice ->
+                        val recall = notice.recall
+                        if (recall != null) {
+                            // Verschwindet genau dann, wenn die Bedenkzeit abläuft.
+                            val result = withTimeoutOrNull(notice.recallMs) {
+                                snackbar.showSnackbar(notice.text, actionLabel = "Undo", duration = SnackbarDuration.Indefinite)
+                            }
+                            viewModel.noticeShown()
+                            if (result == SnackbarResult.ActionPerformed) viewModel.recall(recall)
+                            return@let
+                        }
                         val result = snackbar.showSnackbar(
                             notice.text,
                             actionLabel = notice.undo?.let { "Undo" },

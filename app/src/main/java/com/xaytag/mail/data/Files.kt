@@ -82,7 +82,7 @@ class Files(private val context: Context) {
             }
             files.put(o)
         }
-        val o = JSONObject().put("id", d.id).put("account", d.accountId).put("to", d.to).put("cc", d.cc).put("bcc", d.bcc)
+        val o = JSONObject().put("id", d.id).put("sign", d.sign).put("account", d.accountId).put("to", d.to).put("cc", d.cc).put("bcc", d.bcc)
             .put("subject", d.subject).put("text", d.text).put("files", files)
             .put("inReplyTo", d.inReplyTo.orEmpty()).put("references", d.references.orEmpty())
         d.replaces?.let { o.put("validity", it.uidValidity).put("uid", it.uid) }
@@ -132,6 +132,7 @@ class Files(private val context: Context) {
                 MailHeader(account, o.getLong("validity"), o.getLong("uid"), "", "", "", 0, true, Box.DRAFTS)
             } else null,
             id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+            sign = o.optBoolean("sign", true),
         )
     }.getOrNull()
 

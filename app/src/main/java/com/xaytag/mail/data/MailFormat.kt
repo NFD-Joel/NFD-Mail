@@ -3,6 +3,7 @@ package com.xaytag.mail.data
 import com.xaytag.mail.core.Account
 import com.xaytag.mail.core.Attachment
 import com.xaytag.mail.core.Box
+import com.xaytag.mail.core.Contact
 import com.xaytag.mail.core.Draft
 import com.xaytag.mail.core.MailBody
 import com.xaytag.mail.core.MailHeader
@@ -128,6 +129,10 @@ object MailFormat {
 
     /** Nur die Anhänge suchen, ohne die Texte vom Server zu laden. */
     fun structure(part: Part): Content = Content().also { collect(part, it, texts = false) }
+
+    fun recipients(draft: Draft): List<Contact> = listOf(draft.to, draft.cc, draft.bcc)
+        .flatMap { InternetAddress.parse(it, true).toList() }
+        .map { Contact(it.personal.orEmpty(), it.address, 3) }
 
     /** Meldet ungültige Empfänger, bevor irgendetwas gesendet wird. */
     fun checkRecipients(draft: Draft) = listOf(draft.to, draft.cc, draft.bcc).forEach { InternetAddress.parse(it, true) }

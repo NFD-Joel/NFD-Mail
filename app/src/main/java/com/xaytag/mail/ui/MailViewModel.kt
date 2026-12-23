@@ -14,7 +14,10 @@ import com.xaytag.mail.core.Auth
 import com.xaytag.mail.core.Box
 import com.xaytag.mail.core.Category
 import com.xaytag.mail.core.Attachment
+import com.xaytag.mail.core.Contact
 import com.xaytag.mail.core.Draft
+import com.xaytag.mail.core.contactsFrom
+import com.xaytag.mail.core.tidyRecipients
 import com.xaytag.mail.core.DraftFile
 import com.xaytag.mail.core.ListKey
 import com.xaytag.mail.core.MailBody
@@ -97,7 +100,8 @@ data class Look(
     val conversations: Boolean = true,
 )
 
-data class Notice(val text: String, val undo: Undo? = null)
+/** [recall]: Entwurf, dessen Versand sich noch [recallMs] lang zurückholen lässt. */
+data class Notice(val text: String, val undo: Undo? = null, val recall: Draft? = null, val recallMs: Long = 0)
 
 data class UiState(
     val accounts: List<Account> = emptyList(),
@@ -133,6 +137,8 @@ data class UiState(
     val searchRunning: Boolean = false,
     val searchNote: String? = null,
     val erase: Erase? = null,
+    val signatures: Map<String, String> = emptyMap(),
+    val undoSeconds: Int = 10,
     val locked: Boolean = false,
     val lockOn: Boolean = false,
     val widgetDetails: Boolean = true,
@@ -233,6 +239,8 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             swipeLeft = store.swipeLeft(),
             preloadFiles = store.preloadFiles,
             locked = store.lock,
+            signatures = accounts.associate { it.id to store.signature(it.id) },
+            undoSeconds = store.undoSeconds,
             lockOn = store.lock,
             widgetDetails = store.widgetDetails,
             look = Look(store.theme, store.black, store.compact, store.conversations),
@@ -781,7 +789,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun send() {
-        val draft = state.value.draft ?: return
+        val draft = tidyRecipients(state.value.draft ?: return)
         val account = account(draft.accountId) ?: return
         if (draft.to.isBlank() && draft.cc.isBlank() && draft.bcc.isBlank()) {
             _state.update { it.copy(notice = Notice("Please enter a recipient")) }
@@ -794,6 +802,35 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         upload(account, draft, send = true)
+    }
+
+    /** Bedenkzeit genutzt: die Mail öffnet sich wieder zum Bearbeiten. */
+    fun recall(draft: Draft) {
+        if (!outbox.recall(draft.id)) {
+            _state.update { it.copy(notice = Notice("Too late, this mail is already on its way")) }
+            return
+        }
+        draft.replaces?.let { moved -= it.key }
+        expire(draft.accountId, Box.DRAFTS)
+        if (state.value.category.box == Box.DRAFTS) refresh()
+        waiting.addFirst(draft)
+        _state.update { it.copy(notice = Notice("Not sent")) }
+        openWaiting()
+    }
+
+    /** Adressen für Vorschläge, aus bisherigen Empfängern und den geladenen Mails. Fragt nie die Kontakte des Handys. */
+    fun contacts(): List<Contact> = state.value.let { s ->
+        contactsFrom(s.lists.values.flatten(), store.recipients(), s.accounts.map { it.email }.toSet())
+    }
+
+    fun setSignature(account: Account, text: String) {
+        store.setSignature(account.id, text.trim())
+        _state.update { it.copy(signatures = it.signatures + (account.id to text.trim())) }
+    }
+
+    fun setUndoSeconds(seconds: Int) {
+        store.undoSeconds = seconds
+        _state.update { it.copy(undoSeconds = seconds) }
     }
 
     fun keepWriting() = _state.update { it.copy(askSaveDraft = false) }
@@ -840,7 +877,9 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         // Eine noch laufende Sicherung darf die des Versands nicht überschreiben.
         viewModelScope.launch(NonCancellable) {
             pendingSave?.cancelAndJoin()
-            outbox.submit(account, draft, send)
+            val hold = if (send) state.value.undoSeconds * 1000L else 0
+            outbox.submit(account, draft, send, hold)
+            if (hold > 0) _state.update { it.copy(notice = Notice("Sending…", recall = draft, recallMs = hold)) }
         }
     }
 

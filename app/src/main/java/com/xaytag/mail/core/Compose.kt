@@ -42,6 +42,8 @@ data class Draft(
     val replaces: MailHeader? = null,
     /** Kennung der Sicherung auf dem Handy. */
     val id: String = "",
+    /** Ob beim Senden die Signatur des Kontos dazukommt. */
+    val sign: Boolean = true,
 )
 
 private fun original(body: MailBody): String = body.text ?: body.html?.let(::htmlToText).orEmpty()

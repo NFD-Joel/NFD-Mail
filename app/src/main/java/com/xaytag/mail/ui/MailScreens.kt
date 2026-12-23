@@ -65,19 +65,25 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xaytag.mail.R
 import com.xaytag.mail.core.Box as MailBox
+import com.xaytag.mail.core.Contact
 import com.xaytag.mail.core.LinkInfo
+import com.xaytag.mail.core.complete
+import com.xaytag.mail.core.suggest
 import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.inspectLink
 import com.xaytag.mail.core.formatSize
@@ -325,6 +331,40 @@ private fun ConversationBar(mail: MailHeader, all: List<MailHeader>, state: UiSt
     }
 }
 
+/** Adressfeld mit Vorschlägen. Merkt sich die Schreibmarke selbst, damit sie nach einem Vorschlag am Ende steht. */
+@Composable
+private fun RecipientField(
+    label: String, value: String, contacts: List<Contact>, options: KeyboardOptions, onChange: (String) -> Unit,
+) {
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    var focused by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        field,
+        {
+            field = it
+            if (it.text != value) onChange(it.text)
+        },
+        Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+        label = { Text(label) }, keyboardOptions = options,
+    )
+    if (!focused) return
+    suggest(field.text, contacts).forEach { contact ->
+        Column(
+            Modifier.fillMaxWidth().clickable {
+                val text = complete(field.text, contact)
+                field = TextFieldValue(text, TextRange(text.length))
+                onChange(text)
+            }.padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            if (contact.name.isNotBlank()) Text(contact.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                contact.address, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 @Composable
 private fun FileRow(name: String, size: Long, onClick: (() -> Unit)?, action: @Composable () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -446,18 +486,12 @@ fun ComposeScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHo
                 }
             }
             val email = KeyboardOptions(keyboardType = KeyboardType.Email)
-            OutlinedTextField(
-                draft.to, { v -> viewModel.edit { it.copy(to = v) } }, Modifier.fillMaxWidth(),
-                label = { Text("To (separate with commas)") }, keyboardOptions = email,
-            )
-            OutlinedTextField(
-                draft.cc, { v -> viewModel.edit { it.copy(cc = v) } }, Modifier.fillMaxWidth(),
-                label = { Text("Cc") }, keyboardOptions = email,
-            )
-            OutlinedTextField(
-                draft.bcc, { v -> viewModel.edit { it.copy(bcc = v) } }, Modifier.fillMaxWidth(),
-                label = { Text("Bcc") }, keyboardOptions = email,
-            )
+            val contacts = remember(draft.id) { viewModel.contacts() }
+            key(draft.id) {
+                RecipientField("To (separate with commas)", draft.to, contacts, email) { v -> viewModel.edit { it.copy(to = v) } }
+                RecipientField("Cc", draft.cc, contacts, email) { v -> viewModel.edit { it.copy(cc = v) } }
+                RecipientField("Bcc", draft.bcc, contacts, email) { v -> viewModel.edit { it.copy(bcc = v) } }
+            }
             OutlinedTextField(
                 draft.subject, { v -> viewModel.edit { it.copy(subject = v) } }, Modifier.fillMaxWidth(),
                 label = { Text("Subject") }, singleLine = true,
@@ -473,6 +507,19 @@ fun ComposeScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHo
                 draft.text, { v -> viewModel.edit { it.copy(text = v) } },
                 Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 240.dp), label = { Text("Message") },
             )
+            val signature = state.signatures[draft.accountId].orEmpty()
+            if (signature.isNotEmpty()) {
+                Row(Modifier.padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (draft.sign) "Signature, added when sending" else "No signature",
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (draft.sign) Text(signature, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    TextButton(onClick = { viewModel.edit { it.copy(sign = !it.sign) } }) { Text(if (draft.sign) "Remove" else "Add") }
+                }
+            }
         }
     }
 }

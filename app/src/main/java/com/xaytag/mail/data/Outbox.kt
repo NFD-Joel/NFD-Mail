@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.xaytag.mail.App
@@ -13,8 +14,10 @@ import com.xaytag.mail.core.Account
 import com.xaytag.mail.core.Box
 import com.xaytag.mail.core.Draft
 import com.xaytag.mail.core.DraftFile
+import com.xaytag.mail.core.withSignature
 import com.xaytag.mail.ui.MainActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,7 +39,27 @@ class Outbox(private val app: App) {
 
     fun seen(outcome: Outcome) = _outcomes.update { it - outcome }
 
-    fun submit(account: Account, draft: Draft, send: Boolean) {
+    /** Mails in der Bedenkzeit. Der Wert kennzeichnet genau diesen Versuch, nicht nur die Mail. */
+    private val held = mutableMapOf<String, Any>()
+
+    /** Holt eine Mail innerhalb der Bedenkzeit zurück. false: zu spät, sie geht schon raus. */
+    fun recall(id: String): Boolean {
+        synchronized(held) { held.remove(id) } ?: return false
+        _uploads.update { it - id }
+        return true
+    }
+
+    /** Entweder wird zurückgeholt oder gesendet, nie beides. Ein alter Versuch kann nie anstelle eines neuen senden. */
+    private fun claim(id: String, attempt: Any): Boolean = synchronized(held) {
+        (held[id] === attempt).also { if (it) held.remove(id) }
+    }
+
+    /** [holdMs]: so lange wartet der Versand, damit man ihn mit [recall] noch stoppen kann. */
+    fun submit(account: Account, draft: Draft, send: Boolean, holdMs: Long = 0) {
+        val attempt = Any()
+        if (holdMs > 0) synchronized(held) { held[draft.id] = attempt }
+        var claimed = holdMs <= 0
+        val sendAt = SystemClock.elapsedRealtime() + holdMs
         _uploads.update { it + (draft.id to if (send) "Sending…" else "Saving draft…") }
         // Hält die App am Leben, wenn man sie verlässt. Klappt der Start nicht, wird trotzdem gesendet.
         runCatching { ContextCompat.startForegroundService(app, Intent(app, SendService::class.java)) }
@@ -46,13 +69,20 @@ class Outbox(private val app: App) {
             val outcome = try {
                 app.files.saveDraft(current)
                 current = current.copy(files = current.files.map { fetch(it) })
+                if (holdMs > 0) {
+                    delay(sendAt - SystemClock.elapsedRealtime())
+                    // Zurückgeholt: das Schreibfenster hat die Mail schon wieder übernommen.
+                    if (!claim(draft.id, attempt)) return@launch
+                    claimed = true
+                }
                 app.files.saveDraft(current)
                 var message = if (send) "Sent" else "Draft saved"
                 if (send) {
-                    val storeCopy = app.service.send(account, current)
+                    val storeCopy = app.service.send(account, current.copy(text = if (current.sign) withSignature(current.text, app.store.signature(account.id)) else current.text))
                     delivered = true
                     // Ab hier ist sie raus. Die Sicherung muss sofort weg, sonst würde sie nach einem Absturz doppelt gesendet.
                     app.files.forgetDraft(current)
+                    runCatching { app.store.rememberRecipients(MailFormat.recipients(current)) }
                     storeCopy?.let { copy ->
                         runCatching { copy() }.onFailure { message = "Sent, but not saved to the Sent folder: ${explain(it)}" }
                     }
@@ -68,6 +98,7 @@ class Outbox(private val app: App) {
                 }
                 Outcome(current, message, error = false)
             } catch (e: Exception) {
+                if (!claimed && !claim(draft.id, attempt)) return@launch
                 if (delivered) Outcome(current, "Sent", error = false)
                 else Outcome(current, (if (send) "Not sent: " else "Draft not saved: ") + explain(e), error = true)
             }
