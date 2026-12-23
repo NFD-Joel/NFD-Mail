@@ -80,6 +80,10 @@ class AccountStore(context: Context) : AccountData {
         get() = prefs.getBoolean("compact", false)
         set(value) = prefs.edit().putBoolean("compact", value).apply()
 
+    var conversations: Boolean
+        get() = prefs.getBoolean("conversations", true)
+        set(value) = prefs.edit().putBoolean("conversations", value).apply()
+
     var askedNotifications: Boolean
         get() = prefs.getBoolean("askedNotifications", false)
         set(value) = prefs.edit().putBoolean("askedNotifications", value).apply()
@@ -141,6 +145,8 @@ class AccountStore(context: Context) : AccountData {
                 key.accountId, o.getLong("v"), o.getLong("u"), o.getString("n"), o.getString("f"),
                 o.getString("s"), o.getLong("d"), o.getBoolean("r"),
                 key.category.box, o.optString("t"), o.optString("ta"),
+                if (o.has("m")) o.getString("m") else null,
+                o.optString("re").split(' ').filter { it.isNotEmpty() },
             )
         }
     }.getOrNull()
@@ -152,7 +158,8 @@ class AccountStore(context: Context) : AccountData {
             array.put(
                 JSONObject().put("v", it.uidValidity).put("u", it.uid).put("n", it.fromName).put("f", it.fromAddress)
                     .put("s", it.subject).put("d", it.dateMillis).put("r", it.read)
-                    .put("t", it.toName).put("ta", it.toAddress),
+                    .put("t", it.toName).put("ta", it.toAddress).putOpt("m", it.messageId)
+                    .put("re", it.references.joinToString(" ")),
             )
         }
         cacheFile(key).writeText(array.toString())

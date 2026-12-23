@@ -94,6 +94,13 @@ fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
                 supportingContent = { Text("Shows more mails, without preview and attachments.") },
                 trailingContent = { Switch(state.look.compact, { viewModel.setLook(state.look.copy(compact = it)) }) },
             )
+            ListItem(
+                headlineContent = { Text("Group conversations") },
+                supportingContent = { Text("Shows a mail and its replies as one entry. Swiping then applies to all of them.") },
+                trailingContent = {
+                    Switch(state.look.conversations, { viewModel.setLook(state.look.copy(conversations = it)) })
+                },
+            )
             Heading("Swipe gestures")
             SwipePicker("Swipe right", state.swipeRight) { viewModel.setSwipes(it, state.swipeLeft) }
             SwipePicker("Swipe left", state.swipeLeft) { viewModel.setSwipes(state.swipeRight, it) }

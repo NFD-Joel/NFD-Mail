@@ -139,6 +139,36 @@ class CoreTest {
         assertEquals(false, matches(m, null, "bob pumpe"))
         assertEquals(true, matches(m, Preview("Neue Pumpe", emptyList()), "bob pumpe"))
     }
+    private fun t(uid: Long, box: Box, id: String, vararg refs: String, read: Boolean = true) =
+        mail(uid, uid.toInt(), "x@x.de", read).copy(box = box, messageId = id, references = refs.toList())
+    @Test fun conversationsAcrossFolders() {
+        val a = t(1, Box.INBOX, "<a>"); val b = t(2, Box.SENT, "<b>", "<a>"); val c = t(3, Box.INBOX, "<c>", "<a>", "<b>", read = false)
+        val copy = t(3, Box.ARCHIVE, "<c>", "<a>", "<b>"); val other = t(4, Box.INBOX, "<z>"); val none = t(5, Box.INBOX, "")
+        val threads = conversations(listOf(c, other, b, copy, a, none))
+        assertEquals(listOf(a, b, c), threads[copy.key])
+        assertEquals(listOf(other), threads[other.key])
+        assertEquals(listOf(none), threads[none.key])
+        val groups = groupMails(listOf(a, c, other, none), threads)
+        assertEquals(3, groups.size)
+        val group = groups.single { it.size == 3 }
+        assertEquals(c.key to listOf(a, c), group.head.key to group.mails)
+        assertEquals(false, group.head.read)
+        assertEquals(c, startOf(group))
+        // Unter "Unread" ist nur c sichtbar, verschoben wird trotzdem auch a.
+        assertEquals(listOf(a, c), groupMails(listOf(c), threads).single().mails)
+        assertEquals(2, groupMails(listOf(a, c), emptyMap()).size)
+    }
+    @Test fun missingLinkStillConnects() {
+        val a = t(1, Box.INBOX, "<a>", "<weg>"); val b = t(2, Box.INBOX, "<b>", "<weg>")
+        assertEquals(listOf(a, b), conversations(listOf(a, b))[b.key])
+        val foreign = b.copy(accountId = "b")
+        assertEquals(1, conversations(listOf(a, foreign))[a.key]?.size)
+    }
+    @Test fun referenceParsing() {
+        assertEquals(listOf("<a@x>", "<b@x>"), referenceIds("<a@x>\r\n\t<b@x>", "<b@x>"))
+        assertEquals(emptyList<String>(), referenceIds(null, null))
+        assertEquals(12, referenceIds((1..50).joinToString(" ") { "<$it@x>" }, "<50@x>").size)
+    }
     @Test fun fileNames() {
         assertEquals("_.._etc_passwd", safeFileName("/../etc/passwd"))
         assertEquals("_etc", safeFileName("../etc"))

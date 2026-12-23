@@ -96,6 +96,9 @@ data class MailHeader(
     val box: Box = Box.INBOX,
     val toName: String = "",
     val toAddress: String = "",
+    /** null: noch nicht geladen, etwa aus dem Speicher einer älteren Version. Leer: die Mail hat keine. */
+    val messageId: String? = null,
+    val references: List<String> = emptyList(),
 ) {
     val key: String get() = "$accountId/${box.name}/$uidValidity/$uid"
 

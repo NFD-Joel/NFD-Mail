@@ -1,6 +1,7 @@
 package com.xaytag.mail.data
 
 import com.sun.mail.imap.IMAPFolder
+import com.sun.mail.imap.IMAPMessage
 import com.sun.mail.imap.IMAPStore
 import com.xaytag.mail.core.Account
 import com.xaytag.mail.core.Auth
@@ -12,6 +13,7 @@ import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.Security
 import com.xaytag.mail.core.Server
 import com.xaytag.mail.core.imapUserCandidates
+import com.xaytag.mail.core.referenceIds
 import java.io.File
 import java.util.Date
 import java.util.Properties
@@ -30,7 +32,14 @@ import javax.mail.Session
 import javax.mail.UIDFolder
 import javax.mail.internet.InternetAddress
 import javax.mail.internet.MimeMessage
+import javax.mail.search.AndTerm
+import javax.mail.search.BodyTerm
 import javax.mail.search.FlagTerm
+import javax.mail.search.FromStringTerm
+import javax.mail.search.OrTerm
+import javax.mail.search.RecipientStringTerm
+import javax.mail.search.SearchTerm
+import javax.mail.search.SubjectTerm
 
 /** Was der Mail-Teil über Konten wissen muss. Getrennt von Android, damit es testbar bleibt. */
 interface AccountData {
@@ -44,7 +53,7 @@ interface AccountData {
  * Jede Aufgabe hat pro Konto ihre eigene Verbindung. So wartet das Öffnen einer Mail nicht auf einen Download
  * und ein Wischen nicht auf die Aktualisierung der Liste.
  */
-enum class Lane { READ, LISTS, FILES, BACKGROUND }
+enum class Lane { READ, LISTS, FILES, BACKGROUND, SEARCH }
 
 /**
  * IMAP und SMTP. Alle Funktionen blockieren und gehören auf Dispatchers.IO.
@@ -135,6 +144,37 @@ class MailService(
             }
         }
 
+    /**
+     * Sucht auf dem Server in [boxes]. Alle Wörter müssen vorkommen, bei [inText] auch im Text der Mail.
+     * Das kann je nach Anbieter lange dauern. Liefert höchstens [limit] neueste Treffer pro Ordner.
+     */
+    fun search(account: Account, boxes: List<Box>, query: String, inText: Boolean, limit: Int = 50): List<MailHeader> {
+        val words = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
+        val term = AndTerm(words.map { word ->
+            val places = mutableListOf<SearchTerm>(
+                FromStringTerm(word), RecipientStringTerm(Message.RecipientType.TO, word), SubjectTerm(word),
+            )
+            if (inText) places += BodyTerm(word)
+            OrTerm(places.toTypedArray())
+        }.toTypedArray())
+        return connected(account, Lane.SEARCH, retry = true) { connection ->
+            boxes.flatMap { box ->
+                release(connection)
+                val folder = folder(account, connection, box) ?: return@flatMap emptyList()
+                folder.open(Folder.READ_ONLY)
+                try {
+                    // Direkt fragen: folder.search() lädt bei einem Fehler sonst alle Mails herunter und sucht selbst.
+                    val hits = folder.doCommand { protocol -> protocol.search(term) } as IntArray? ?: IntArray(0)
+                    val newest = hits.sorted().takeLast(limit).toIntArray()
+                    if (newest.isEmpty()) emptyList() else list(account, box, folder, folder.getMessages(newest), emptyList())
+                } finally {
+                    runCatching { folder.close(false) }
+                }
+            }
+        }
+    }
+
     private fun list(
         account: Account, box: Box, folder: IMAPFolder, messages: Array<Message>, known: List<MailHeader>,
     ): List<MailHeader> {
@@ -143,11 +183,14 @@ class MailService(
             add(UIDFolder.FetchProfileItem.UID)
         })
         val validity = folder.uidValidity
-        val old = known.filter { it.uidValidity == validity && it.box == box }.associateBy { it.uid }
+        val old = known.filter { it.uidValidity == validity && it.box == box && it.messageId != null }.associateBy { it.uid }
         val alive = messages.filterNot { it.isSet(Flags.Flag.DELETED) }
         val fresh = alive.filter { folder.getUID(it) !in old }
         if (fresh.isNotEmpty()) {
-            folder.fetch(fresh.toTypedArray(), FetchProfile().apply { add(FetchProfile.Item.ENVELOPE) })
+            folder.fetch(fresh.toTypedArray(), FetchProfile().apply {
+                add(FetchProfile.Item.ENVELOPE)
+                add("References")
+            })
         }
         return alive.map { message ->
             old[folder.getUID(message)]?.let { return@map it.copy(read = message.isSet(Flags.Flag.SEEN)) }
@@ -167,6 +210,11 @@ class MailService(
                 box = box,
                 toName = to?.personal.orEmpty(),
                 toAddress = to?.address.orEmpty(),
+                messageId = (message as MimeMessage).messageID.orEmpty(),
+                references = referenceIds(
+                    runCatching { message.getHeader("References", " ") }.getOrNull(),
+                    runCatching { (message as? IMAPMessage)?.inReplyTo }.getOrNull(),
+                ),
             )
         }.reversed()
     }

@@ -207,6 +207,29 @@ class MailServiceTest {
         println("ZEIT Undo-Kennungen: ${moved.size}")
     }
 
+    @Test fun searchesAndLinksReplies() {
+        val user = server.setUser("me@x.de", "me", "pw")
+        val session = Session.getInstance(Properties())
+        val first = MailFormat.build(session, account, Draft("a", to = "me@x.de", subject = "Angebot Prüfstand", text = "Die Wicklung kostet 300"), true)
+        user.deliver(first)
+        user.deliver(MailFormat.build(session, account, Draft(
+            "a", to = "me@x.de", subject = "Re: Angebot", text = "passt", inReplyTo = first.messageID, references = first.messageID,
+        ), true))
+        val service = service()
+        val boxes = listOf(Box.INBOX, Box.ARCHIVE)
+        fun find(query: String, inText: Boolean) = service.search(account, boxes, query, inText).map { it.subject }
+        assertEquals(setOf("Angebot Prüfstand", "Re: Angebot"), find("angebot", false).toSet())
+        assertEquals(listOf("Angebot Prüfstand"), find("prüfstand", false))
+        assertEquals(emptyList<String>(), find("wicklung", false))
+        timed("Volltextsuche", 4000) { assertEquals(listOf("Angebot Prüfstand"), find("wicklung", true)) }
+        assertEquals(listOf("Angebot Prüfstand"), find("angebot wicklung", true))
+        assertEquals(emptyList<String>(), find("gibtesnicht", true))
+        val mails = service.headers(account, Category.INBOX, 50, emptyList(), Lane.LISTS)
+        val threads = com.xaytag.mail.core.conversations(mails)
+        assertEquals(2, threads.getValue(mails.first { it.subject == "Re: Angebot" }.key).size)
+        assertEquals(1, threads.getValue(mails.first { it.subject == "Foto" }.key).size)
+    }
+
     @Test fun savesDraft() {
         val service = service()
         service.saveDraft(account, draft().copy(to = "eva@", files = emptyList()))

@@ -11,6 +11,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -62,7 +64,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,6 +76,7 @@ import com.xaytag.mail.core.Box as MailBox
 import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.formatSize
 import com.xaytag.mail.core.htmlToText
+import com.xaytag.mail.core.shortDate
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -155,6 +160,8 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            val conversation = remember(state.lists, state.found, state.kept, mail.key) { state.conversation(mail) }
+            if (conversation.size > 1) ConversationBar(mail, conversation, state, viewModel)
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Text(mail.subject.ifBlank { "(No subject)" }, style = MaterialTheme.typography.titleLarge)
                 Text("${mail.fromName} <${mail.fromAddress}>".trim(), style = MaterialTheme.typography.bodyMedium)
@@ -194,6 +201,56 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
                 body.html != null && !webFailed -> HtmlView(body.html, images, dark && !original, Modifier.fillMaxSize()) { webFailed = true }
                 else -> SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     Text(body.text ?: body.html?.let(::htmlToText) ?: "(No text)", Modifier.padding(16.dp))
+                }
+            }
+        }
+    }
+}
+
+/** Blättert durch die Mails einer Unterhaltung. Antippen zeigt alle auf einen Blick. */
+@Composable
+private fun ConversationBar(mail: MailHeader, all: List<MailHeader>, state: UiState, viewModel: MailViewModel) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val position = all.indexOfFirst { it.key == mail.key }
+        .let { i -> if (i >= 0) i else all.indexOfFirst { it.messageId == mail.messageId } }.coerceAtLeast(0)
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(tonalElevation = 2.dp) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Mail ${position + 1} of ${all.size}",
+                    Modifier.weight(1f).clickable(onClickLabel = if (open) "Hide list" else "Show all") { open = !open }
+                        .padding(vertical = 12.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                TextButton({ viewModel.open(all[position - 1]) }, enabled = position > 0) { Text("Older") }
+                TextButton({ viewModel.open(all[position + 1]) }, enabled = position < all.lastIndex) { Text("Newer") }
+            }
+            if (open) {
+                Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                    all.forEachIndexed { i, item ->
+                        val weight = if (item.read) FontWeight.Normal else FontWeight.SemiBold
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                open = false
+                                if (i != position) viewModel.open(item)
+                            }
+                                .background(if (i == position) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                if (item.box == MailBox.SENT) "Me" else item.fromName.ifBlank { item.fromAddress },
+                                Modifier.widthIn(max = 120.dp), fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                state.previews[item.key]?.text.orEmpty(), Modifier.weight(1f), maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = muted,
+                            )
+                            Text(shortDate(item.dateMillis), style = MaterialTheme.typography.labelMedium, color = muted)
+                        }
+                    }
                 }
             }
         }

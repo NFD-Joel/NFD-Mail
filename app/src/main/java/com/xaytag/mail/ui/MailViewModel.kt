@@ -17,7 +17,12 @@ import com.xaytag.mail.core.Draft
 import com.xaytag.mail.core.DraftFile
 import com.xaytag.mail.core.ListKey
 import com.xaytag.mail.core.MailBody
+import com.xaytag.mail.core.MailGroup
 import com.xaytag.mail.core.MailHeader
+import com.xaytag.mail.core.conversations
+import com.xaytag.mail.core.groupMails
+import com.xaytag.mail.core.startOf
+import com.xaytag.mail.core.withoutCopies
 import com.xaytag.mail.core.Preview
 import com.xaytag.mail.core.ThemeMode
 import com.xaytag.mail.core.matches
@@ -53,7 +58,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -73,7 +81,10 @@ sealed interface Screen {
 
 data class Undo(val mails: List<MailHeader>, val to: Box)
 
-data class Look(val theme: ThemeMode = ThemeMode.SYSTEM, val black: Boolean = false, val compact: Boolean = false)
+data class Look(
+    val theme: ThemeMode = ThemeMode.SYSTEM, val black: Boolean = false, val compact: Boolean = false,
+    val conversations: Boolean = true,
+)
 
 data class Notice(val text: String, val undo: Undo? = null)
 
@@ -106,16 +117,46 @@ data class UiState(
     /** Ausgewählte Mails, nach Kennung. */
     val picked: Set<String> = emptySet(),
     val query: String = "",
+    /** Treffer der Suche auf dem Server. */
+    val found: List<MailHeader> = emptyList(),
+    val searchRunning: Boolean = false,
+    val searchNote: String? = null,
     val look: Look = Look(),
 ) {
     val shownKeys: List<ListKey>
         get() = accounts.filter { selected == null || it.id == selected }.map { ListKey(it.id, category) }
 
-    val visibleMails: List<MailHeader>
-        get() = shownKeys.flatMap { mailsFor(lists, it, kept.values) }
-            .let { all -> if (query.isBlank()) all else all.filter { matches(it, previews[it.key], query) } }
+    val searching: Boolean get() = query.isNotBlank()
 
-    val pickedMails: List<MailHeader> get() = visibleMails.filter { it.key in picked }
+    /** Die Suche geht über den aktuellen Ordner hinaus, aber nicht ungefragt in Papierkorb und Spam. */
+    val searchBoxes: List<Box> get() = (listOf(Box.INBOX, Box.SENT, Box.ARCHIVE) + category.box).distinct()
+
+    private val visibleMails: List<MailHeader>
+        get() {
+            if (!searching) return shownKeys.flatMap { mailsFor(lists, it, kept.values) }
+            val ids = shownKeys.map { it.accountId }
+            val local = lists.filterKeys { it.accountId in ids && it.category.box in searchBoxes }.values.flatten()
+                .filter { matches(it, previews[it.key], query) }
+            return withoutCopies(local + found.filter { it.accountId in ids })
+        }
+
+    /** Unterhaltungen über alle Ordner hinweg, ohne Papierkorb, Spam und Entwürfe. */
+    private val threads: Map<String, List<MailHeader>> by lazy {
+        if (!look.conversations) return@lazy emptyMap()
+        val apart = setOf(Box.TRASH, Box.SPAM, Box.DRAFTS)
+        val related = lists.filterKeys { it.category.box !in apart }.values.flatten() + kept.values
+        conversations(related.filter { it.box !in apart } + found.filter { it.box !in apart })
+    }
+
+    /** Die Zeilen der Liste. Suchtreffer stehen einzeln, damit klar ist, welche Mail gemeint ist. */
+    val rows: List<MailGroup> by lazy {
+        if (searching || !look.conversations) visibleMails.distinctBy { it.key }.map { MailGroup(it, listOf(it), 1) }
+        else groupMails(visibleMails, threads)
+    }
+
+    fun conversation(mail: MailHeader): List<MailHeader> = threads[mail.key] ?: listOf(mail)
+
+    val pickedRows: List<MailGroup> get() = rows.filter { it.head.key in picked }
 
     fun unread(accountId: String): Int = mailsFor(lists, ListKey(accountId, Category.UNREAD)).size
 }
@@ -158,6 +199,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     private val loadedAt = mutableMapOf<ListKey, Long>()
     private val preloaded = mutableSetOf<String>()
     private val preloading = mutableSetOf<String>()
+    private var searchJob: Job? = null
     private var setupJob: Job? = null
 
     private val _state = MutableStateFlow(UiState())
@@ -171,7 +213,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             swipeRight = store.swipeRight(),
             swipeLeft = store.swipeLeft(),
             preloadFiles = store.preloadFiles,
-            look = Look(store.theme, store.black, store.compact),
+            look = Look(store.theme, store.black, store.compact, store.conversations),
             sort = store.sortMode(UNIFIED),
             screen = if (accounts.isEmpty()) Screen.AddAccount else Screen.Inbox,
         )
@@ -237,10 +279,13 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     fun select(accountId: String?) {
         _state.update { it.copy(selected = accountId, sort = store.sortMode(accountId ?: UNIFIED), picked = emptySet()) }
+        if (state.value.searching) search(state.value.query)
         loadStale()
     }
 
     fun show(category: Category) {
+        // Ein Tipp auf die Leiste beendet die Suche.
+        if (state.value.query.isNotEmpty()) search("")
         _state.update { if (it.category == category) it else it.copy(category = category, kept = emptyMap(), picked = emptySet()) }
         loadStale()
     }
@@ -252,7 +297,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 screen = if (it.draft != null) it.screen else Screen.Inbox,
                 selected = null, sort = store.sortMode(UNIFIED), category = Category.UNREAD,
-                kept = emptyMap(), picked = emptySet(), query = "",
+                kept = emptyMap(), picked = emptySet(), query = "", found = emptyList(), searchNote = null,
             )
         }
         loadStale()
@@ -379,6 +424,8 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     // --- Lesen ---
 
+    fun open(group: MailGroup) = open(startOf(group))
+
     fun open(mail: MailHeader) {
         val account = account(mail.accountId) ?: return
         _state.update { it.copy(screen = Screen.Read(mail), body = bodies[mail.key]) }
@@ -404,10 +451,14 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         setRead(listOf(mail), false)
     }
 
-    fun swipe(mail: MailHeader, effect: SwipeEffect) = when (effect) {
-        is SwipeEffect.SetRead -> setRead(listOf(mail), effect.read)
-        is SwipeEffect.Move -> move(listOf(mail), effect.to)
+    fun swipe(group: MailGroup, effect: SwipeEffect) = when (effect) {
+        is SwipeEffect.SetRead -> mark(listOf(group), effect.read)
+        is SwipeEffect.Move -> move(group.mails, effect.to)
     }
+
+    /** Als gelesen gilt die ganze Unterhaltung, als ungelesen nur ihre neueste Mail. */
+    fun mark(groups: List<MailGroup>, read: Boolean) =
+        setRead(if (read) groups.flatMap { it.mails } else groups.map { it.mails.last() }, read)
 
     // Jede Gruppe liegt in einem Ordner eines Kontos und braucht deshalb nur einen Befehl.
     private fun groups(mails: List<MailHeader>) = mails.groupBy { it.accountId to it.box }.values
@@ -419,6 +470,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         fun showAs(value: Boolean) = _state.update { s ->
             s.copy(
                 lists = s.lists.mapValues { (_, list) -> list.map { if (it.key in keys) it.copy(read = value) else it } },
+                found = s.found.map { if (it.key in keys) it.copy(read = value) else it },
                 kept = s.kept + group.filter { s.category == Category.UNREAD || it.key in s.kept }
                     .associate { it.key to it.copy(read = value) },
             )
@@ -440,7 +492,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         val open = (state.value.screen as? Screen.Read)?.mail?.key
         if (mails.any { it.key == open }) back()
         // Aktuellen Stand nehmen: beim Lesen wurde die Mail vielleicht gerade als gelesen markiert.
-        val latest = (state.value.lists.values.flatten() + state.value.kept.values).associateBy { it.key }
+        val latest = (state.value.found + state.value.lists.values.flatten() + state.value.kept.values).associateBy { it.key }
         val groups = groups(mails.filter { it.box != to && it.key !in moved }.map { latest[it.key] ?: it })
         if (groups.isEmpty()) return
         val keys = groups.flatten().map { it.key }.toSet()
@@ -450,6 +502,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key in keys } },
                 kept = s.kept - keys,
                 picked = s.picked - keys,
+                found = s.found.filterNot { it.key in keys },
             )
         }
         action {
@@ -493,23 +546,60 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     // --- Auswahl, Suche und Aussehen ---
 
-    fun pick(mail: MailHeader) = _state.update {
-        it.copy(picked = if (mail.key in it.picked) it.picked - mail.key else it.picked + mail.key)
+    fun pick(group: MailGroup) = _state.update {
+        val key = group.head.key
+        it.copy(picked = if (key in it.picked) it.picked - key else it.picked + key)
     }
 
     fun pickAll() = _state.update { s ->
-        val all = s.visibleMails.map { it.key }.toSet()
+        val all = s.rows.map { it.head.key }.toSet()
         s.copy(picked = if (s.picked.containsAll(all)) emptySet() else all)
     }
 
     fun clearPicked() = _state.update { it.copy(picked = emptySet()) }
 
-    fun search(query: String) = _state.update { it.copy(query = query, picked = emptySet()) }
+    /** Zeigt sofort Treffer vom Handy und fragt kurz nach dem letzten Tastendruck die Server. */
+    fun search(query: String) {
+        searchJob?.cancel()
+        _state.update {
+            it.copy(query = query, picked = emptySet(), found = emptyList(), searchRunning = false, searchNote = null)
+        }
+        if (query.trim().length < 2) return
+        searchJob = viewModelScope.launch {
+            delay(600)
+            _state.update { it.copy(searchRunning = true) }
+            val s = state.value
+            val accounts = s.accounts.filter { s.selected == null || it.id == s.selected }
+            coroutineScope { accounts.map { async { searchServer(it, s.searchBoxes, query) } }.awaitAll() }
+            _state.update { it.copy(searchRunning = false) }
+        }
+    }
+
+    /** Erst Absender und Betreff, das geht schnell. Dann der Text, das kann beim Anbieter dauern. */
+    private suspend fun searchServer(account: Account, boxes: List<Box>, query: String) {
+        for (inText in listOf(false, true)) {
+            try {
+                val hits = io { service.search(account, boxes, query, inText) }.filterNot { it.key in moved }
+                _state.update { s ->
+                    if (s.query != query) s else s.copy(found = (hits + s.found).distinctBy { it.key })
+                }
+                val previews = io { hits.mapNotNull { m -> saved.preview(m)?.let { m.key to it } } }
+                _state.update { it.copy(previews = it.previews + previews) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val what = if (inText) "Text inside mails could not be searched" else "Search failed"
+                _state.update { if (it.query == query) it.copy(searchNote = "${account.email}: $what. ${explain(e)}") else it }
+                return
+            }
+        }
+    }
 
     fun setLook(look: Look) {
         store.theme = look.theme
         store.black = look.black
         store.compact = look.compact
+        store.conversations = look.conversations
         _state.update { it.copy(look = look) }
     }
 
@@ -527,6 +617,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 if (belongs && list.none { it.key == mail.key }) list + mail else list
             },
             kept = if (s.category == Category.UNREAD && mail.box == Box.INBOX) s.kept + (mail.key to mail) else s.kept,
+            found = if (s.searching && mail.box in s.searchBoxes) s.found + mail else s.found,
         )
     }
 
@@ -833,7 +924,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 // Im Posteingang führt "Zurück" erst zur normalen Ansicht.
                 Screen.Inbox -> when {
                     it.picked.isNotEmpty() -> it.copy(picked = emptySet())
-                    it.query.isNotEmpty() -> it.copy(query = "")
+                    it.query.isNotEmpty() -> it.copy(query = "", found = emptyList(), searchNote = null)
                     else -> it.copy(category = Category.INBOX, kept = emptyMap())
                 }
                 else -> it.copy(screen = Screen.Inbox, body = null)

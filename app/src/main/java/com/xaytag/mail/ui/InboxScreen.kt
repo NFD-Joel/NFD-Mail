@@ -109,10 +109,12 @@ class InboxMemory {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHostState, memory: InboxMemory) {
-    val sections = remember(
-        state.lists, state.selected, state.sort, state.accounts, state.category, state.kept, state.query,
-        if (state.query.isBlank()) null else state.previews,
-    ) { arrange(state.visibleMails, state.sort, state.accounts) }
+    val rows = remember(
+        state.lists, state.selected, state.accounts, state.category, state.kept, state.query, state.found,
+        state.look.conversations, if (state.searching) state.previews else null,
+    ) { state.rows.associateBy { it.head.key } }
+    val sort = if (state.searching) SortMode.DATE else state.sort
+    val sections = remember(rows, sort) { arrange(rows.values.map { it.head }, sort, state.accounts) }
     val picking = state.picked.isNotEmpty()
     val showAccount = state.selected == null && state.accounts.size > 1
 
@@ -122,7 +124,7 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            if (state.busy || state.uploads.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (state.busy || state.uploads.isNotEmpty() || state.searchRunning) LinearProgressIndicator(Modifier.fillMaxWidth())
             state.uploads.values.firstOrNull()?.let {
                 Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
             }
@@ -151,21 +153,24 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
                         }
                         if (open) {
                             items(section.mails, key = { it.key }) { mail ->
+                                val group = rows.getValue(mail.key)
                                 SwipeRow(
                                     right = if (picking) null else swipeEffect(state.swipeRight, mail),
                                     left = if (picking) null else swipeEffect(state.swipeLeft, mail),
-                                    onSwipe = { viewModel.swipe(mail, it) },
+                                    onSwipe = { viewModel.swipe(group, it) },
                                 ) {
                                     MailRow(
                                         mail = mail,
+                                        count = group.size,
+                                        place = if (mail.box != state.category.box) mail.box.label else null,
                                         preview = if (state.look.compact) null else state.previews[mail.key],
                                         compact = state.look.compact,
                                         accountName = if (showAccount) {
                                             state.accounts.firstOrNull { it.id == mail.accountId }?.let { chipName(it, state.accounts) }
                                         } else null,
                                         picked = mail.key in state.picked,
-                                        onClick = { if (picking) viewModel.pick(mail) else viewModel.open(mail) },
-                                        onPick = { viewModel.pick(mail) },
+                                        onClick = { if (picking) viewModel.pick(group) else viewModel.open(group) },
+                                        onPick = { viewModel.pick(group) },
                                         onFile = { file -> viewModel.openAttachment(mail, file, state.previews[mail.key]?.files.orEmpty()) },
                                     )
                                 }
@@ -177,15 +182,17 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
                         Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             val loading = state.shownKeys.any { it in state.loading }
                             if (sections.isEmpty()) {
-                                Text(if (loading) "Loading…" else if (state.query.isNotBlank()) "Nothing found" else "No mails")
+                                Text(if (loading) "Loading…" else if (!state.searching) "No mails" else if (state.searchRunning) "Searching…" else "Nothing found")
                             }
-                            if (state.query.isNotBlank()) {
+                            if (state.searching) {
                                 Text(
-                                    "Searches the mails loaded so far.", style = MaterialTheme.typography.bodySmall,
+                                    state.searchNote ?: if (state.searchRunning) "Still searching on the server…"
+                                    else "Up to 50 newest hits per folder, from ${state.searchBoxes.joinToString(", ") { it.label }}.",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            if (sections.isNotEmpty() || state.query.isNotBlank()) {
+                            if (sections.isNotEmpty() && !state.searching) {
                                 TextButton(onClick = { viewModel.loadMore() }, enabled = !loading) { Text("Load older") }
                             }
                         }
@@ -265,17 +272,18 @@ private fun AccountItem(name: String, unread: Int, selected: Boolean, onClick: (
 @Composable
 private fun PickBar(state: UiState, viewModel: MailViewModel) {
     var menu by remember { mutableStateOf(false) }
-    val mails = state.pickedMails
-    val anyUnread = mails.any { !it.read }
+    val groups = state.pickedRows
+    val mails = groups.flatMap { it.mails }
+    val anyUnread = groups.any { !it.head.read }
     Row(
         Modifier.background(MaterialTheme.colorScheme.secondaryContainer).statusBarsPadding().fillMaxWidth().height(64.dp)
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = { viewModel.clearPicked() }) { Icon(Icons.Filled.Close, contentDescription = "Cancel selection") }
-        Text("${mails.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        Text("${groups.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
         IconButton(onClick = {
-            viewModel.setRead(mails, anyUnread)
+            viewModel.mark(groups, anyUnread)
             viewModel.clearPicked()
         }) {
             Icon(
@@ -364,10 +372,10 @@ private fun TitleRow(state: UiState, viewModel: MailViewModel) {
     val account = state.accounts.firstOrNull { it.id == state.selected }
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            state.category.label + if (account != null) ", ${chipName(account, state.accounts)}" else "",
+            (if (state.searching) "Results" else state.category.label) + if (account != null) ", ${chipName(account, state.accounts)}" else "",
             Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        Box {
+        if (!state.searching) Box {
             TextButton(onClick = { menu = true }) {
                 Icon(painterResource(R.drawable.ic_sort), null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
@@ -472,6 +480,9 @@ private fun Avatar(text: String, address: String, size: Int, modifier: Modifier 
 @Composable
 private fun MailRow(
     mail: MailHeader,
+    count: Int,
+    /** Ordner, wenn die Mail nicht aus dem gerade offenen stammt. */
+    place: String?,
     preview: Preview?,
     compact: Boolean,
     accountName: String?,
@@ -510,7 +521,18 @@ private fun MailRow(
                     Box(Modifier.size(8.dp).clip(CircleShape).background(unreadBlue).semantics { contentDescription = "Unread" })
                     Spacer(Modifier.width(6.dp))
                 }
-                Text(mail.person, Modifier.weight(1f), fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(mail.person, Modifier.weight(1f, fill = false), fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (count > 1) {
+                        Text(
+                            "$count",
+                            Modifier.padding(start = 8.dp).clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(horizontal = 6.dp, vertical = 1.dp)
+                                .semantics { contentDescription = "$count mails in this conversation" },
+                            style = MaterialTheme.typography.labelSmall, color = muted,
+                        )
+                    }
+                }
                 Spacer(Modifier.width(8.dp))
                 Text(shortDate(mail.dateMillis), style = MaterialTheme.typography.labelMedium, color = muted)
             }
@@ -519,6 +541,10 @@ private fun MailRow(
                     mail.subject.ifBlank { "(No subject)" }, Modifier.weight(1f), fontWeight = weight,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                 )
+                if (place != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(place, style = MaterialTheme.typography.labelSmall, color = muted)
+                }
                 if (accountName != null) {
                     Spacer(Modifier.width(8.dp))
                     Text(
