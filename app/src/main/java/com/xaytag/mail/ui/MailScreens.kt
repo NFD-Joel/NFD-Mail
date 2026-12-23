@@ -100,7 +100,7 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
     var moveMenu by remember(mail.key) { mutableStateOf(false) }
     val dark = LocalDark.current
     var link by remember(mail.key) { mutableStateOf<LinkInfo?>(null) }
-    link?.let { LinkDialog(it) { link = null } }
+    link?.takeIf { !state.locked }?.let { LinkDialog(it) { link = null } }
     var original by remember(mail.key) { mutableStateOf(false) }
     var webFailed by remember(mail.key) { mutableStateOf(false) }
     val body = state.body
