@@ -1,5 +1,11 @@
 package com.xaytag.mail.core
 
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
 /** Was die Liste außer der Kopfzeile zeigt. */
 data class Preview(val text: String, val files: List<Attachment>)
 
@@ -42,4 +48,16 @@ fun matches(mail: MailHeader, preview: Preview?, query: String): Boolean {
         preview?.files.orEmpty().joinToString(" ") { it.name },
     ).joinToString("\n")
     return query.trim().split(Regex("\\s+")).all { text.contains(it, ignoreCase = true) }
+}
+
+/** Uhrzeit für heute, sonst das Datum. */
+fun shortDate(millis: Long): String {
+    val date = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
+    val today = LocalDate.now()
+    val pattern = when {
+        date.toLocalDate() == today -> "HH:mm"
+        date.year == today.year -> "d MMM"
+        else -> "d MMM yyyy"
+    }
+    return date.format(DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH))
 }

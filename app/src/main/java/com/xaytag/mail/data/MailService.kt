@@ -120,6 +120,21 @@ class MailService(
         }
     }
 
+    /** Zahl aller ungelesenen Mails im Posteingang und die 50 neuesten davon. */
+    fun unread(account: Account, known: List<MailHeader>): Pair<Int, List<MailHeader>> =
+        connected(account, Lane.BACKGROUND, retry = true) { connection ->
+            release(connection)
+            val folder = connection.store.getFolder("INBOX") as IMAPFolder
+            folder.open(Folder.READ_ONLY)
+            try {
+                val found = folder.search(FlagTerm(Flags(Flags.Flag.SEEN), false))
+                val newest = found.toList().takeLast(50).toTypedArray()
+                found.size to if (newest.isEmpty()) emptyList() else list(account, Box.INBOX, folder, newest, known)
+            } finally {
+                runCatching { folder.close(false) }
+            }
+        }
+
     private fun list(
         account: Account, box: Box, folder: IMAPFolder, messages: Array<Message>, known: List<MailHeader>,
     ): List<MailHeader> {

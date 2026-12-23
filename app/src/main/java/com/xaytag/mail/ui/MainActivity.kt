@@ -1,6 +1,7 @@
 package com.xaytag.mail.ui
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -23,10 +24,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import com.xaytag.mail.core.Category
 import com.xaytag.mail.core.ThemeMode
+import com.xaytag.mail.data.UnreadWidget
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MailViewModel by viewModels()
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        follow(intent)
+    }
+
+    private fun follow(intent: Intent) {
+        if (intent.action == UnreadWidget.OPEN_UNREAD) viewModel.openUnread()
+    }
 
     override fun onStart() {
         super.onStart()
@@ -40,6 +51,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Nach dem Drehen oder Wiederherstellen nicht erneut springen.
+        if (savedInstanceState == null) follow(intent)
         setContent {
             val state by viewModel.state.collectAsState()
             val look = state.look

@@ -1,1 +1,5 @@
-<resources><string name="app_name">NFD Mail</string></resources>
+<resources>
+    <string name="app_name">NFD Mail</string>
+    <string name="widget_name">Unread mail</string>
+    <string name="widget_description">Number of unread mails and the two newest ones</string>
+</resources>

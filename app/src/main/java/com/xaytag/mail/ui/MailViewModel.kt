@@ -40,6 +40,7 @@ import com.xaytag.mail.data.Lane
 import com.xaytag.mail.data.MailFormat
 import com.xaytag.mail.data.MicrosoftAuth
 import com.xaytag.mail.data.Outcome
+import com.xaytag.mail.data.UnreadWidget
 import com.xaytag.mail.data.explain
 import java.io.File
 import java.time.Instant
@@ -116,7 +117,7 @@ data class UiState(
 
     val pickedMails: List<MailHeader> get() = visibleMails.filter { it.key in picked }
 
-    fun unread(accountId: String): Int = lists[ListKey(accountId, Category.INBOX)].orEmpty().count { !it.read }
+    fun unread(accountId: String): Int = mailsFor(lists, ListKey(accountId, Category.UNREAD)).size
 }
 
 private const val UNIFIED = "alle"
@@ -244,6 +245,19 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         loadStale()
     }
 
+    /** Vom Widget aus: ungelesene Mails aller Konten. Eine Mail, die man gerade schreibt, bleibt offen. */
+    fun openUnread() {
+        if (state.value.accounts.isEmpty()) return
+        _state.update {
+            it.copy(
+                screen = if (it.draft != null) it.screen else Screen.Inbox,
+                selected = null, sort = store.sortMode(UNIFIED), category = Category.UNREAD,
+                kept = emptyMap(), picked = emptySet(), query = "",
+            )
+        }
+        loadStale()
+    }
+
     private fun loadStale() {
         val now = System.currentTimeMillis()
         state.value.shownKeys.filter { now - (loadedAt[it] ?: 0) > FRESH_MS }.forEach { load(it) }
@@ -297,6 +311,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             else s.copy(lists = mergeLoaded(s.lists, key, mails, complete = loaded.size < limit))
         }
         loadedAt[key] = System.currentTimeMillis()
+        if (key.category == Category.UNREAD && loaded.size < limit) store.setHiddenUnread(key.accountId, 0)
         saveCache(key.accountId, key.category.box)
         loadPreviews(key.accountId)
     }
@@ -356,7 +371,10 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     /** Speichert die geladenen Listen eines Kontos, wahlweise nur die eines Ordners. */
     private suspend fun saveCache(accountId: String, box: Box? = null) {
         val lists = state.value.lists.filterKeys { it.accountId == accountId && (box == null || it.category.box == box) }
-        io { lists.forEach { (key, mails) -> store.cacheHeaders(key, mails) } }
+        io {
+            lists.forEach { (key, mails) -> store.cacheHeaders(key, mails) }
+            if (box == null || box == Box.INBOX) UnreadWidget.draw(shared)
+        }
     }
 
     // --- Lesen ---
@@ -788,6 +806,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 store.delete(account.id)
                 saved.clear(account.id)
                 service.forget(account.id)
+                UnreadWidget.draw(shared)
             }
         }
     }

@@ -1,0 +1,7 @@
+<resources>
+    <color name="widget_background">#16181D</color>
+    <color name="widget_text">#E6E8EE</color>
+    <color name="widget_muted">#A4A9B4</color>
+    <color name="widget_pill">#0C447C</color>
+    <color name="widget_pill_text">#D6E4FF</color>
+</resources>

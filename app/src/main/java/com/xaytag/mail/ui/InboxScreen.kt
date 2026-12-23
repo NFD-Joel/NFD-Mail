@@ -91,12 +91,8 @@ import com.xaytag.mail.core.SortMode
 import com.xaytag.mail.core.SwipeEffect
 import com.xaytag.mail.core.arrange
 import com.xaytag.mail.core.initials
+import com.xaytag.mail.core.shortDate
 import com.xaytag.mail.core.swipeEffect
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -561,15 +557,4 @@ private fun avatarColorText(id: String): Color {
     val dark = LocalDark.current
     // Die kräftige Farbe des Paares auf Hell, die blasse auf Dunkel.
     return avatarColor(id, dark).second
-}
-
-private fun shortDate(millis: Long): String {
-    val date = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
-    val today = LocalDate.now()
-    val pattern = when {
-        date.toLocalDate() == today -> "HH:mm"
-        date.year == today.year -> "d MMM"
-        else -> "d MMM yyyy"
-    }
-    return date.format(DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH))
 }

@@ -185,11 +185,14 @@ class MailServiceTest {
         val service = service()
         val all = service.headers(account, Category.INBOX, 50, emptyList(), Lane.LISTS)
         assertEquals(31, all.size)
+        val (total, newest) = service.unread(account, all)
+        assertEquals(31 to all.map { it.key }.toSet(), total to newest.map { it.key }.toSet())
         val some = all.filter { it.subject.startsWith("Nr") }.shuffled()
         timed("30 Mails als gelesen markieren", 4000) { service.setRead(account, some, true) }
         var moved = emptyList<com.xaytag.mail.core.MailHeader>()
         timed("30 Mails verschieben", 5000) { moved = service.move(account, some, Box.TRASH) }
         assertEquals("Foto", service.headers(account, Category.INBOX, 50, emptyList(), Lane.LISTS).single().subject)
+        assertEquals(1, service.unread(account, emptyList()).first)
         val trash = service.headers(account, Category.TRASH, 50, emptyList(), Lane.LISTS)
         assertTrue(trash.size == 30 && trash.all { it.read })
         // Die zurückgegebenen Kennungen müssen zur richtigen Mail gehören, sonst holt Undo die falsche zurück.

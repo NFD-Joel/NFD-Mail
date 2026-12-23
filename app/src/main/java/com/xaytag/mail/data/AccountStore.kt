@@ -46,6 +46,7 @@ class AccountStore(context: Context) : AccountData {
         secrets.edit().remove(id).commit()
         val names = prefs.edit()
         Box.entries.forEach { names.remove("folder:$id/${it.name}") }
+        names.remove("hiddenUnread:$id")
         names.commit()
         Category.entries.forEach { cacheFile(ListKey(id, it)).delete() }
     }
@@ -61,6 +62,11 @@ class AccountStore(context: Context) : AccountData {
         SortMode.entries.firstOrNull { it.name == prefs.getString("sort:$view", null) } ?: SortMode.DATE
 
     fun setSortMode(view: String, mode: SortMode) = prefs.edit().putString("sort:$view", mode.name).apply()
+
+    /** Ungelesene Mails auf dem Server, die nicht in der gespeicherten Liste stehen. */
+    fun hiddenUnread(id: String): Int = prefs.getInt("hiddenUnread:$id", 0)
+
+    fun setHiddenUnread(id: String, count: Int) = prefs.edit().putInt("hiddenUnread:$id", maxOf(0, count)).apply()
 
     var theme: ThemeMode
         get() = ThemeMode.entries.firstOrNull { it.name == prefs.getString("theme", null) } ?: ThemeMode.SYSTEM
