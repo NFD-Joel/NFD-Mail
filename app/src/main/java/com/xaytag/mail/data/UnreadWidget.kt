@@ -91,7 +91,8 @@ class UnreadWidget : AppWidgetProvider() {
             ids.forEach { id ->
                 val views = if (Build.VERSION.SDK_INT >= 31) {
                     RemoteViews(mapOf(
-                        SizeF(140f, 100f) to views(app, R.layout.widget_flat, total, rows),
+                        SizeF(140f, 90f) to views(app, R.layout.widget_flat, total, rows.take(2)),
+                        SizeF(140f, 108f) to views(app, R.layout.widget_flat, total, rows),
                         SizeF(140f, 182f) to views(app, R.layout.widget_small, total, rows),
                         SizeF(140f, 255f) to views(app, R.layout.widget_large, total, rows),
                     ))
@@ -102,7 +103,8 @@ class UnreadWidget : AppWidgetProvider() {
                         height < 255 -> R.layout.widget_small
                         else -> R.layout.widget_large
                     }
-                    views(app, layout, total, rows)
+                    // Ganz flach ist nur für zwei Zeilen Platz.
+                    views(app, layout, total, if (height in 1..107) rows.take(2) else rows)
                 }
                 manager.updateAppWidget(id, views)
             }
