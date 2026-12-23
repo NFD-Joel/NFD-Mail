@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import com.xaytag.mail.core.Box
 import com.xaytag.mail.core.Draft
 import com.xaytag.mail.core.DraftFile
+import com.xaytag.mail.core.FileSource
 import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.safeFileName
 import java.io.File
@@ -64,13 +65,22 @@ class Files(private val context: Context) {
         File(file.path).parentFile?.takeIf { it.parentFile == outbox }?.deleteRecursively()
     }
 
-    fun clearOpened() { opened.deleteRecursively() }
+    /** Beiseitelegen statt sofort löschen, damit der Start der App nicht wartet. */
+    fun retireOpened(): File? {
+        val old = File(opened.path + ".old")
+        return if (opened.renameTo(old) || old.exists()) old else null
+    }
 
     @Synchronized
     fun saveDraft(d: Draft) {
         val files = JSONArray()
         d.files.forEach {
-            files.put(JSONObject().put("path", it.path).put("name", it.name).put("mime", it.mimeType).put("size", it.size))
+            val o = JSONObject().put("path", it.path).put("name", it.name).put("mime", it.mimeType).put("size", it.size)
+            it.source?.let { s ->
+                o.put("from", s.mail.accountId).put("box", s.mail.box.name).put("validity", s.mail.uidValidity)
+                    .put("uid", s.mail.uid).put("index", s.index)
+            }
+            files.put(o)
         }
         val o = JSONObject().put("id", d.id).put("account", d.accountId).put("to", d.to).put("cc", d.cc).put("bcc", d.bcc)
             .put("subject", d.subject).put("text", d.text).put("files", files)
@@ -83,13 +93,14 @@ class Files(private val context: Context) {
         temporary.renameTo(File(drafts, "${d.id}.json"))
     }
 
-    /** Alle gesicherten Mails, die neueste zuerst. Räumt dabei verwaiste Anhänge weg. */
+    /** Alle gesicherten Mails, die neueste zuerst. [cleanUp] räumt verwaiste Anhänge weg, nur wenn nichts gesendet wird. */
     @Synchronized
-    fun loadDrafts(): List<Draft> {
+    fun loadDrafts(cleanUp: Boolean = false): List<Draft> {
         load(oldDraft)?.let { saveDraft(it) }
         oldDraft.delete()
         val all = drafts.listFiles { f -> f.extension == "json" }.orEmpty()
             .sortedByDescending { it.lastModified() }.mapNotNull(::load)
+        if (!cleanUp) return all
         val used = all.flatMap { d -> d.files.map { File(it.path).parentFile } }.toSet()
         outbox.listFiles().orEmpty().filter { it !in used }.forEach { it.deleteRecursively() }
         return all
@@ -106,8 +117,17 @@ class Files(private val context: Context) {
             inReplyTo = o.getString("inReplyTo").ifBlank { null },
             references = o.getString("references").ifBlank { null },
             files = (0 until files.length()).map { files.getJSONObject(it) }
-                .map { DraftFile(it.getString("path"), it.getString("name"), it.getString("mime"), it.getLong("size")) }
-                .filter { File(it.path).exists() },
+                .map {
+                    val source = if (it.has("from")) FileSource(
+                        MailHeader(
+                            it.getString("from"), it.getLong("validity"), it.getLong("uid"), "", "", "", 0, true,
+                            Box.valueOf(it.getString("box")),
+                        ),
+                        it.getInt("index"),
+                    ) else null
+                    DraftFile(it.getString("path"), it.getString("name"), it.getString("mime"), it.getLong("size"), source)
+                }
+                .mapNotNull { if (File(it.path).exists()) it else if (it.source != null) it.copy(path = "") else null },
             replaces = if (o.has("uid")) {
                 MailHeader(account, o.getLong("validity"), o.getLong("uid"), "", "", "", 0, true, Box.DRAFTS)
             } else null,

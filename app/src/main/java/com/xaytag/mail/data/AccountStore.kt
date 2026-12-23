@@ -61,6 +61,10 @@ class AccountStore(context: Context) : AccountData {
 
     fun setSortMode(view: String, mode: SortMode) = prefs.edit().putString("sort:$view", mode.name).apply()
 
+    var askedNotifications: Boolean
+        get() = prefs.getBoolean("askedNotifications", false)
+        set(value) = prefs.edit().putBoolean("askedNotifications", value).apply()
+
     /** Anhänge schon beim Lesen einer Mail laden, damit sie sich sofort öffnen. */
     var preloadFiles: Boolean
         get() = prefs.getBoolean("preloadFiles", true)

@@ -137,7 +137,7 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
             state.uploads.values.firstOrNull()?.let { label ->
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(
-                    "$label Keep the app open.", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    label, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }

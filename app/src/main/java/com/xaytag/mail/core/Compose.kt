@@ -3,7 +3,30 @@ package com.xaytag.mail.core
 data class Attachment(val index: Int, val name: String, val mimeType: String, val size: Long)
 
 /** Datei, die mitgeschickt wird. Liegt als Kopie im privaten Speicher der App. */
-data class DraftFile(val path: String, val name: String, val mimeType: String, val size: Long)
+data class DraftFile(
+    /** Leer, solange der Anhang noch aus [source] geholt werden muss. */
+    val path: String,
+    val name: String,
+    val mimeType: String,
+    val size: Long,
+    val source: FileSource? = null,
+)
+
+/** Anhang einer Mail auf dem Server. */
+data class FileSource(val mail: MailHeader, val index: Int)
+
+/** Anhänge der Mail zum Mitschicken, ohne sie vorher herunterzuladen. */
+fun filesFrom(mail: MailHeader, body: MailBody): List<DraftFile> =
+    body.attachments.map { DraftFile("", it.name, it.mimeType, it.size, FileSource(mail, it.index)) }
+
+private val imageEndings = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "bmp")
+
+/** Bilder, die Android selbst anzeigen kann. */
+fun isImage(attachment: Attachment): Boolean {
+    val ending = attachment.name.substringAfterLast('.', "").lowercase()
+    return ending in imageEndings ||
+        (ending.isEmpty() && attachment.mimeType.startsWith("image/") && "svg" !in attachment.mimeType)
+}
 
 data class Draft(
     val accountId: String,

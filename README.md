@@ -9,6 +9,7 @@ Mail-Client für Android/GrapheneOS (ab Android 10). Keine Google-Dienste, kein 
 - iCloud, Gmail, Outlook/Hotmail und jedes andere IMAP-Konto
 - Ordner pro Konto: Inbox, Unread, Sent, Drafts, Archive, Spam, Trash
 - Anhänge öffnen, speichern und mitschicken, Antworten, Allen antworten, Weiterleiten, Bcc
+- Bilder direkt in der App ansehen, Senden im Hintergrund
 - Entwürfe, auch nach einem Absturz wieder da
 - Wischgesten, frei wählbar unter Settings
 - Passwörter verschlüsselt mit dem Android Keystore, externe Bilder blockiert

@@ -112,6 +112,15 @@ class CoreTest {
         assertEquals(true, "From: <Bob@x.de>\nDate: 1 Jan\nSubject: Plan\nTo: me@x.de\n\nHallo" in d.text)
         assertEquals("Fwd: Plan", forwardDraft(mails[0].copy(subject = "Fwd: Plan"), body(emptyList(), emptyList()), "", emptyList()).subject)
     }
+    @Test fun imagesAndSources() {
+        fun file(name: String, type: String) = Attachment(3, name, type, 10)
+        assertEquals(true, isImage(file("IMG_1.HEIC", "application/octet-stream")))
+        assertEquals(true, isImage(file("Foto", "image/jpeg")))
+        assertEquals(false, isImage(file("logo.svg", "image/svg+xml")))
+        assertEquals(false, isImage(file("rechnung.pdf", "image/jpeg")))
+        val b = body(emptyList(), emptyList()).copy(attachments = listOf(file("a.pdf", "application/pdf")))
+        assertEquals(DraftFile("", "a.pdf", "application/pdf", 10, FileSource(mails[0], 3)), filesFrom(mails[0], b).single())
+    }
     @Test fun fileNames() {
         assertEquals("_.._etc_passwd", safeFileName("/../etc/passwd"))
         assertEquals("_etc", safeFileName("../etc"))

@@ -24,30 +24,30 @@ import com.xaytag.mail.core.SwipeAction
 import com.xaytag.mail.core.SwipeEffect
 import com.xaytag.mail.core.cleanPassword
 import com.xaytag.mail.core.continueDraft
+import com.xaytag.mail.core.filesFrom
 import com.xaytag.mail.core.forwardDraft
+import com.xaytag.mail.core.isImage
 import com.xaytag.mail.core.mailsFor
 import com.xaytag.mail.core.mergeLoaded
 import com.xaytag.mail.core.replyDraft
-import com.xaytag.mail.data.AccountStore
+import com.xaytag.mail.App
 import com.xaytag.mail.data.DeviceCode
-import com.xaytag.mail.data.Files
 import com.xaytag.mail.data.Lane
 import com.xaytag.mail.data.MailFormat
-import com.xaytag.mail.data.MailService
 import com.xaytag.mail.data.MicrosoftAuth
+import com.xaytag.mail.data.Outcome
+import com.xaytag.mail.data.explain
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
-import javax.mail.AuthenticationFailedException
 import javax.mail.internet.AddressException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,6 +63,7 @@ sealed interface Screen {
     data object AddAccount : Screen
     data class Read(val mail: MailHeader) : Screen
     data class Compose(val from: Screen) : Screen
+    data class Images(val mail: MailHeader, val images: List<Attachment>, val start: Int, val from: Screen) : Screen
 }
 
 data class Undo(val mail: MailHeader, val to: Box)
@@ -107,6 +108,9 @@ data class UiState(
 private const val UNIFIED = "alle"
 private const val PAGE = 50
 
+/** So viele der neuesten Mails werden vorab geladen, damit sie sich sofort öffnen. */
+private const val PRELOAD_MAILS = 15
+
 /** Bis zu dieser Größe werden Anhänge beim Lesen einer Mail schon geladen. */
 private const val PRELOAD_LIMIT = 15_000_000L
 
@@ -114,14 +118,17 @@ private const val PRELOAD_LIMIT = 15_000_000L
 private const val FRESH_MS = 30_000L
 
 class MailViewModel(app: Application) : AndroidViewModel(app) {
-    private val store = AccountStore(app)
-    private val service = MailService(store)
-    private val files = Files(app)
+    private val store = (app as App).store
+    private val service = app.service
+    private val files = app.files
+    private val downloads = app.downloads
+    private val outbox = app.outbox
+    private val saved = app.bodies
+    private var awakeAt = System.currentTimeMillis()
     private var autosave: Job? = null
 
     /** Unfertige Mails, die sich öffnen, sobald das Schreibfenster frei ist. */
     private val waiting = ArrayDeque<Draft>()
-    private val downloads = mutableMapOf<String, Deferred<File>>()
 
     /** Zuletzt gelesene Mails, damit sie beim zweiten Mal sofort da sind. */
     private val bodies = object : LinkedHashMap<String, MailBody>(16, 0.75f, true) {
@@ -134,6 +141,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     private val readChanges = ReadChanges()
     private val loadedAt = mutableMapOf<ListKey, Long>()
     private val preloaded = mutableSetOf<String>()
+    private val preloading = mutableSetOf<String>()
     private var setupJob: Job? = null
 
     private val _state = MutableStateFlow(UiState())
@@ -162,16 +170,37 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             }
             restoreDraft()
             refresh()
+            warm()
+            launch { outbox.uploads.collect { running -> _state.update { it.copy(uploads = running) } } }
+            outbox.outcomes.collect { list -> list.forEach(::finish) }
         }
     }
 
+    /** Beim Zurückkehren in die App: Listen auffrischen und Verbindungen aufbauen, bevor man etwas antippt. */
+    fun wake() {
+        val now = System.currentTimeMillis()
+        if (now - awakeAt < 60_000) return
+        awakeAt = now
+        refresh()
+        warm()
+    }
+
+    fun asleep() { awakeAt = System.currentTimeMillis() }
+
+    private fun warm() = state.value.accounts.forEach { account ->
+        viewModelScope.launch { io { runCatching { service.warm(account) } } }
+    }
+
+    /** Fragt nur einmal nach der Erlaubnis für Benachrichtigungen. */
+    fun shouldAskForNotifications(): Boolean = !store.askedNotifications.also { store.askedNotifications = true }
+
     /** Holt eine Mail zurück, die beim letzten Mal nicht fertig wurde. */
     private suspend fun restoreDraft() {
-        val saved = io {
-            files.clearOpened()
-            files.loadDrafts()
-        }
-        waiting += saved.filter { account(it.accountId) != null }
+        val running = outbox.uploads.value.keys
+        // Fehlgeschlagene kommen über das Ergebnis des Versands zurück, nicht doppelt von hier.
+        val failed = outbox.outcomes.value.map { it.draft.id }.toSet()
+        val found = io { files.loadDrafts(cleanUp = running.isEmpty()) }
+        waiting += found.filter { account(it.accountId) != null && it.id !in running && it.id !in failed }
         openWaiting()
     }
 
@@ -254,23 +283,40 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         saveCache(key.accountId, key.category.box)
     }
 
-    /** Lädt einmal pro Start die übrigen Kategorien im Hintergrund, eine nach der anderen. */
+    /** Lädt im Hintergrund die neuesten Mails und einmal pro Start die übrigen Kategorien. */
     private fun preload(account: Account) {
-        if (!preloaded.add(account.id)) return
+        if (!preloading.add(account.id)) return
         viewModelScope.launch {
-            for (category in Category.entries) {
-                val key = ListKey(account.id, category)
-                if (key in loadedAt || key in state.value.loading) continue
-                if (state.value.accounts.none { it.id == account.id }) return@launch
-                try {
-                    fetch(account, key, background = true)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Nur Vorladen: beim Antippen wird neu geladen und ein Fehler angezeigt.
+            try {
+                // Eine einzelne kaputte Mail soll den Rest nicht aufhalten, ein fehlendes Netz schon.
+                var failures = 0
+                suspend fun attempt(block: suspend () -> Unit) {
+                    if (failures >= 2 || state.value.accounts.none { it.id == account.id }) return
+                    try {
+                        block()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Nur Vorladen: beim Antippen wird neu geladen und ein Fehler angezeigt.
+                        failures++
+                    }
                 }
+                state.value.lists[ListKey(account.id, Category.INBOX)].orEmpty()
+                    .sortedByDescending { it.dateMillis }.take(PRELOAD_MAILS)
+                    .forEach { mail ->
+                        attempt { io { if (!saved.has(mail)) saved.put(mail, service.body(account, mail, Lane.BACKGROUND)) } }
+                    }
+                if (preloaded.add(account.id)) {
+                    for (category in Category.entries) {
+                        val key = ListKey(account.id, category)
+                        if (key in loadedAt || key in state.value.loading) continue
+                        attempt { fetch(account, key, background = true) }
+                    }
+                }
+            } finally {
+                preloading -= account.id
             }
-            if (state.value.uploads.isEmpty()) io { service.close(account.id, Lane.BACKGROUND) }
+            if (outbox.uploads.value.isEmpty()) io { service.close(account.id, Lane.BACKGROUND) }
         }
     }
 
@@ -286,7 +332,10 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         val account = account(mail.accountId) ?: return
         _state.update { it.copy(screen = Screen.Read(mail), body = bodies[mail.key]) }
         action(onError = { if ((state.value.screen as? Screen.Read)?.mail?.key == mail.key) back() }) {
-            val body = bodies[mail.key] ?: io { service.body(account, mail) }.also { bodies[mail.key] = it }
+            val body = bodies[mail.key] ?: io {
+                saved.get(mail) ?: service.body(account, mail).also { saved.put(mail, it) }
+            }
+            bodies[mail.key] = body
             _state.update { if ((it.screen as? Screen.Read)?.mail?.key == mail.key) it.copy(body = body) else it }
             preloadFiles(mail, body)
         }
@@ -402,35 +451,26 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         startDraft(replyDraft(mail, body, setOf(account.email, account.smtpUser), all))
     }
 
-    fun forward(mail: MailHeader, body: MailBody) = withFiles(mail, body) { copies ->
+    fun forward(mail: MailHeader, body: MailBody) {
         val date = Instant.ofEpochMilli(mail.dateMillis).atZone(ZoneId.systemDefault())
             .format(DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.ENGLISH))
-        startDraft(forwardDraft(mail, body, date, copies))
+        startDraft(forwardDraft(mail, body, date, fetchLater(mail, body)))
     }
 
-    fun continueWriting(mail: MailHeader, body: MailBody) = withFiles(mail, body) { startDraft(continueDraft(mail, body, it)) }
+    fun continueWriting(mail: MailHeader, body: MailBody) = startDraft(continueDraft(mail, body, fetchLater(mail, body)))
+
+    /** Beginnt mit dem Laden der Anhänge, wartet aber nicht darauf. Das übernimmt der Versand. */
+    private fun fetchLater(mail: MailHeader, body: MailBody): List<DraftFile> {
+        account(mail.accountId)?.let { account ->
+            body.attachments.forEach { downloads.get(account, mail, it.index, it.name) }
+        }
+        return filesFrom(mail, body)
+    }
 
     private fun startDraft(new: Draft) {
         val draft = new.copy(id = UUID.randomUUID().toString())
         _state.update {
             it.copy(screen = Screen.Compose(it.screen), draft = draft, draftStart = draft, askSaveDraft = false)
-        }
-    }
-
-    /** Holt erst alle Anhänge der Mail, damit sie wieder mitgeschickt werden können. */
-    private fun withFiles(mail: MailHeader, body: MailBody, then: (List<DraftFile>) -> Unit) {
-        val account = account(mail.accountId) ?: return
-        busy {
-            val loaded = body.attachments.map { it to download(account, mail, it) }.map { (a, job) -> a to job.await() }
-            val copies = io {
-                loaded.map { (a, source) ->
-                    val file = files.forSending(a.name)
-                    source.copyTo(file)
-                    DraftFile(file.path, file.name, a.mimeType, file.length())
-                }
-            }
-            if ((state.value.screen as? Screen.Read)?.mail?.key == mail.key) then(copies)
-            else io { copies.forEach(files::remove) }
         }
     }
 
@@ -472,22 +512,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(notice = Notice(explain(e))) }
             return
         }
-        upload(draft, "Sending…") {
-            val storeCopy = io { service.send(account, draft) }
-            // Ab hier ist sie raus. Die Sicherung muss sofort weg, sonst würde sie nach einem Absturz doppelt gesendet.
-            io { files.forgetDraft(draft) }
-            _state.update { it.copy(notice = Notice("Sent")) }
-            if (storeCopy != null) {
-                try {
-                    io { storeCopy() }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    _state.update { it.copy(notice = Notice("Sent, but not saved to the Sent folder: ${explain(e)}")) }
-                }
-            }
-            expire(account.id, Box.SENT)
-        }
+        upload(account, draft, send = true)
     }
 
     fun keepWriting() = _state.update { it.copy(askSaveDraft = false) }
@@ -495,13 +520,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun saveDraft() {
         val draft = state.value.draft ?: return
         val account = account(draft.accountId) ?: return
-        upload(draft, "Saving draft…") {
-            io {
-                service.saveDraft(account, draft)
-                files.forgetDraft(draft)
-            }
-            _state.update { it.copy(notice = Notice("Draft saved")) }
-        }
+        upload(account, draft, send = false)
     }
 
     fun discardDraft() {
@@ -528,45 +547,48 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         openWaiting()
     }
 
-    /**
-     * Schließt das Schreibfenster sofort und lädt im Hintergrund hoch. Geht etwas schief, öffnet sich die Mail wieder.
-     * Bis dahin liegt sie gesichert auf dem Handy.
-     */
-    private fun upload(draft: Draft, label: String, work: suspend () -> Unit) {
+    /** Schließt das Schreibfenster sofort. Alles Weitere läuft im Hintergrund, auch wenn man die App verlässt. */
+    private fun upload(account: Account, draft: Draft, send: Boolean) {
         if (state.value.busy) return
         val pendingSave = autosave
-        _state.update { it.copy(uploads = it.uploads + (draft.id to label)) }
+        draft.replaces?.let { old ->
+            moved += old.key
+            _state.update { s -> s.copy(lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key == old.key } }) }
+        }
         closeCompose(draft)
-        action(
-            onError = {
-                waiting.addFirst(draft)
-                openWaiting()
-            },
-            always = { _state.update { it.copy(uploads = it.uploads - draft.id) } },
-        ) {
+        // Eine noch laufende Sicherung darf die des Versands nicht überschreiben.
+        viewModelScope.launch(NonCancellable) {
             pendingSave?.cancelAndJoin()
-            io { files.saveDraft(draft) }
-            work()
-            io { files.removeFiles(draft) }
-            trashReplaced(draft)
-            expire(draft.accountId, Box.DRAFTS)
-            if (state.value.category.box == Box.DRAFTS || state.value.category.box == Box.SENT) refresh()
+            outbox.submit(account, draft, send)
         }
     }
 
-    /** Eine ältere Fassung auf dem Server kommt erst in den Papierkorb, wenn die neue sicher ist. */
-    private suspend fun trashReplaced(draft: Draft) {
-        val old = draft.replaces ?: return
-        val account = account(old.accountId) ?: return
-        moved += old.key
-        _state.update { s -> s.copy(lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key == old.key } }) }
-        if (runCatching { io { service.move(account, old, Box.TRASH, Lane.BACKGROUND) } }.isFailure) moved -= old.key
-        expire(account.id, Box.TRASH)
+    /** Verarbeitet das Ergebnis eines Versands. Ging er schief, öffnet sich die Mail wieder. */
+    private fun finish(outcome: Outcome) {
+        outbox.seen(outcome)
+        val draft = outcome.draft
+        if (outcome.error && account(draft.accountId) != null) {
+            draft.replaces?.let { moved -= it.key }
+            waiting.addFirst(draft)
+            openWaiting()
+        }
+        _state.update { it.copy(notice = Notice(outcome.message)) }
+        listOf(Box.SENT, Box.DRAFTS, Box.TRASH).forEach { expire(draft.accountId, it) }
+        if (state.value.category.box == Box.DRAFTS || state.value.category.box == Box.SENT) refresh()
     }
 
     // --- Anhänge ---
 
-    fun openAttachment(mail: MailHeader, attachment: Attachment) = busy {
+    /** Bilder zeigt die App selbst. Alles andere übernimmt die App, die der Nutzer dafür eingestellt hat. */
+    fun openAttachment(mail: MailHeader, attachment: Attachment) {
+        if (!isImage(attachment)) return openExternally(mail, attachment)
+        val images = state.value.body?.attachments.orEmpty().filter(::isImage)
+        val start = images.indexOf(attachment)
+        if (start < 0) return openExternally(mail, attachment)
+        _state.update { it.copy(screen = Screen.Images(mail, images, start, it.screen)) }
+    }
+
+    fun openExternally(mail: MailHeader, attachment: Attachment) = busy {
         val file = fetchAttachment(mail, attachment)
         val app = getApplication<Application>()
         val guessed = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
@@ -588,18 +610,9 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(notice = Notice("Saved ${attachment.name}")) }
     }
 
-    private suspend fun fetchAttachment(mail: MailHeader, attachment: Attachment): File {
+    suspend fun fetchAttachment(mail: MailHeader, attachment: Attachment): File {
         val account = account(mail.accountId) ?: error("This account no longer exists")
-        return download(account, mail, attachment).await()
-    }
-
-    /** Läuft der Download schon, wird darauf gewartet statt ein zweiter gestartet. */
-    private fun download(account: Account, mail: MailHeader, attachment: Attachment): Deferred<File> {
-        val key = "${mail.key}/${attachment.index}"
-        downloads[key]?.takeIf { !it.isCancelled }?.let { return it }
-        return viewModelScope.async(Dispatchers.IO) {
-            files.cached(mail.key, attachment.index, attachment.name) { service.download(account, mail, attachment.index, it) }
-        }.also { downloads[key] = it }
+        return downloads.get(account, mail, attachment.index, attachment.name).await()
     }
 
     private fun preloadFiles(mail: MailHeader, body: MailBody) {
@@ -609,7 +622,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         for (attachment in body.attachments) {
             total += maxOf(attachment.size, 0)
             if (total > PRELOAD_LIMIT) break
-            download(account, mail, attachment)
+            downloads.get(account, mail, attachment.index, attachment.name)
         }
     }
 
@@ -700,6 +713,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                     files.removeFiles(it)
                 }
                 store.delete(account.id)
+                saved.clear(account.id)
                 service.forget(account.id)
             }
         }
@@ -722,6 +736,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                     it.draft != null && it.draft != it.draftStart -> it.copy(askSaveDraft = true)
                     else -> it.copy(screen = s.from, draft = null)
                 }
+                is Screen.Images -> it.copy(screen = s.from)
                 Screen.AddAccount -> it.copy(screen = if (it.accounts.isEmpty()) Screen.AddAccount else Screen.Accounts)
                 // Im Posteingang führt "Zurück" erst zur normalen Ansicht.
                 Screen.Inbox -> it.copy(category = Category.INBOX, kept = emptyMap())
@@ -751,24 +766,4 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 always()
             }
         }
-
-    private fun explain(e: Throwable): String {
-        val chain = generateSequence(e) { it.cause }.take(6).toList()
-        return when {
-            chain.any { it is AuthenticationFailedException } ->
-                "Sign-in rejected. Check the address and app password. If you changed your main password, you need " +
-                    "a new app password (Settings > tap the account). (${e.message.orEmpty().trim()})"
-            chain.any { it is javax.mail.MessageRemovedException } -> "This mail no longer exists on the server."
-            chain.any { it is AddressException } -> "One of the recipient addresses is not valid"
-            chain.any { it is java.security.GeneralSecurityException && it !is java.security.cert.CertificateException } &&
-                chain.none { it is javax.net.ssl.SSLException } ->
-                "The saved password can no longer be read. Please enter it again (Settings > tap the account)."
-            // GrapheneOS meldet ein entzogenes Netzwerkrecht wie ein ausgefallenes Netz, nicht als Rechtefehler.
-            chain.any { it is java.net.UnknownHostException || it is java.net.SocketException } ->
-                "No connection to the server. Check your internet, and check in App info > Permissions that " +
-                    "Network is allowed."
-            chain.any { it is java.net.SocketTimeoutException } -> "The server is not responding"
-            else -> e.message ?: e.javaClass.simpleName
-        }
-    }
 }

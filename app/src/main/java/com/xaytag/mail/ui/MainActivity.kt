@@ -1,11 +1,13 @@
 package com.xaytag.mail.ui
 
+import android.Manifest
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -25,6 +27,17 @@ import com.xaytag.mail.core.Category
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MailViewModel by viewModels()
+    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.wake()
+    }
+
+    override fun onStop() {
+        viewModel.asleep()
+        super.onStop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,6 +65,12 @@ class MainActivity : ComponentActivity() {
                         if (result == SnackbarResult.ActionPerformed) notice.undo?.let(viewModel::undo)
                     }
                 }
+                LaunchedEffect(state.uploads.isNotEmpty()) {
+                    // Erst beim ersten Senden fragen, wenn klar ist, wofür.
+                    if (state.uploads.isNotEmpty() && Build.VERSION.SDK_INT >= 33 && viewModel.shouldAskForNotifications()) {
+                        askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
                 val atRoot = (state.screen == Screen.Inbox && state.category == Category.INBOX) ||
                     (state.screen == Screen.AddAccount && state.accounts.isEmpty())
                 BackHandler(enabled = !atRoot) { viewModel.back() }
@@ -61,6 +80,7 @@ class MainActivity : ComponentActivity() {
                     Screen.Accounts -> SettingsScreen(state, viewModel, snackbar)
                     Screen.AddAccount -> AddAccountScreen(state, viewModel, snackbar)
                     is Screen.Read -> ReadScreen(screen.mail, state, viewModel, snackbar)
+                    is Screen.Images -> ImageScreen(screen, viewModel, snackbar)
                     is Screen.Compose -> ComposeScreen(state, viewModel, snackbar)
                 }
             }

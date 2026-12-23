@@ -156,7 +156,10 @@ class MailService(
         }.reversed()
     }
 
-    fun body(account: Account, mail: MailHeader): MailBody = connected(account, Lane.READ, retry = true) { connection ->
+    /** Baut die Verbindung zum Lesen schon auf, bevor jemand eine Mail antippt. */
+    fun warm(account: Account): Unit = connected(account, Lane.READ, retry = true) { kept(account, it, Box.INBOX) }
+
+    fun body(account: Account, mail: MailHeader, lane: Lane = Lane.READ): MailBody = connected(account, lane, retry = true) { connection ->
         val folder = kept(account, connection, mail.box)
         val message = find(folder, mail)
         // Alles in einer Anfrage holen statt einzeln bei jedem Zugriff.
@@ -393,7 +396,7 @@ class MailService(
     }
 
     private companion object {
-        const val PROBE_MS = 2_500L
+        const val PROBE_MS = 1_500L
         const val MAX_IDLE_MS = 600_000L
     }
 }

@@ -27,11 +27,11 @@ jobs:
           echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - name: Testen und bauen
         run: gradle testReleaseUnitTest assembleRelease --stacktrace
-      - name: Berechtigungen prüfen (nur Internet erlaubt)
+      - name: Berechtigungen prüfen (Internet, Senden im Hintergrund, Benachrichtigungen)
         run: |
           TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$TOOLS/aapt2" dump permissions app/build/outputs/apk/release/app-release.apk | tee permissions.txt
-          if grep "^uses-permission" permissions.txt | grep -vE "android.permission.INTERNET|com.xaytag.mail.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"; then
+          if grep "^uses-permission" permissions.txt | grep -vE "android.permission.(INTERNET|FOREGROUND_SERVICE|POST_NOTIFICATIONS)'|com.xaytag.mail.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"; then
             echo "Eine Bibliothek hat eine unerwartete Berechtigung eingebaut"; exit 1
           fi
       # Ohne festen Schlüssel wäre jede Version anders signiert und Obtainium könnte nicht aktualisieren.
