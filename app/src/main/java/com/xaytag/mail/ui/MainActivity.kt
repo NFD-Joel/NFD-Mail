@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,16 +15,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalContext
 import com.xaytag.mail.core.Category
+import com.xaytag.mail.core.ThemeMode
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MailViewModel by viewModels()
@@ -41,17 +40,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
         setContent {
-            val dark = isSystemInDarkTheme()
-            val context = LocalContext.current
-            val colors = when {
-                Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-                dark -> darkColorScheme()
-                else -> lightColorScheme()
+            val state by viewModel.state.collectAsState()
+            val look = state.look
+            val dark = when (look.theme) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
             }
-            MaterialTheme(colorScheme = colors) {
-                val state by viewModel.state.collectAsState()
+            val colors = appColors(dark, look.black)
+            DisposableEffect(dark) {
+                val bars = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark }
+                enableEdgeToEdge(bars, bars)
+                onDispose {}
+            }
+            // Hier oben gemerkt, damit die Liste nach dem Lesen einer Mail an derselben Stelle steht.
+            val memory = remember(state.category, state.selected, state.sort) { InboxMemory() }
+            CompositionLocalProvider(LocalDark provides dark) { MaterialTheme(colorScheme = colors) {
                 val snackbar = remember { SnackbarHostState() }
                 LaunchedEffect(state.notice) {
                     state.notice?.let { notice ->
@@ -71,19 +76,19 @@ class MainActivity : ComponentActivity() {
                         askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 }
-                val atRoot = (state.screen == Screen.Inbox && state.category == Category.INBOX) ||
+                val atRoot = (state.screen == Screen.Inbox && state.category == Category.INBOX && state.picked.isEmpty() && state.query.isEmpty()) ||
                     (state.screen == Screen.AddAccount && state.accounts.isEmpty())
                 BackHandler(enabled = !atRoot) { viewModel.back() }
 
                 when (val screen = state.screen) {
-                    Screen.Inbox -> InboxScreen(state, viewModel, snackbar)
+                    Screen.Inbox -> InboxScreen(state, viewModel, snackbar, memory)
                     Screen.Accounts -> SettingsScreen(state, viewModel, snackbar)
                     Screen.AddAccount -> AddAccountScreen(state, viewModel, snackbar)
                     is Screen.Read -> ReadScreen(screen.mail, state, viewModel, snackbar)
                     is Screen.Images -> ImageScreen(screen, viewModel, snackbar)
                     is Screen.Compose -> ComposeScreen(state, viewModel, snackbar)
                 }
-            }
+            } }
         }
     }
 }

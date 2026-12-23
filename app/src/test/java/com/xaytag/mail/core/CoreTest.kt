@@ -121,6 +121,24 @@ class CoreTest {
         val b = body(emptyList(), emptyList()).copy(attachments = listOf(file("a.pdf", "application/pdf")))
         assertEquals(DraftFile("", "a.pdf", "application/pdf", 10, FileSource(mails[0], 3)), filesFrom(mails[0], b).single())
     }
+    @Test fun previews() {
+        val newsletter = body(emptyList(), emptyList()).copy(
+            text = null,
+            html = "<head><style>p{}</style></head><!-- x > y --><p>Gr&uuml;&#223;e&nbsp;&amp; mehr</p>\u200C\u034F <a href='x'>https://x.de/abc</a><p>Ende</p>",
+        )
+        assertEquals("Grüße & mehr Ende", previewOf(newsletter).text)
+        assertEquals("Ja, passt.", previewOf(newsletter.copy(text = "Ja, passt.\n\n> Alte Mail\n>> noch älter")).text)
+        val files = listOf(Attachment(0, "logo.png", "image/png", 1), Attachment(1, "a.pdf", "application/pdf", 1))
+        assertEquals("a.pdf", previewOf(newsletter.copy(attachments = files)).files.first().name)
+    }
+    @Test fun avatarsAndSearch() {
+        assertEquals(listOf("AS", "G", "MK", "?", "ÖB"), listOf("Ana Sosa", "GitHub", "max.klein@x.de", "", "Özil von B").map(::initials))
+        assertEquals(colorIndex("A@x.de", 8), colorIndex("a@X.de", 8))
+        val m = mails[0].copy(subject = "Motor quote")
+        assertEquals(true, matches(m, null, " bob MOTOR "))
+        assertEquals(false, matches(m, null, "bob pumpe"))
+        assertEquals(true, matches(m, Preview("Neue Pumpe", emptyList()), "bob pumpe"))
+    }
     @Test fun fileNames() {
         assertEquals("_.._etc_passwd", safeFileName("/../etc/passwd"))
         assertEquals("_etc", safeFileName("../etc"))

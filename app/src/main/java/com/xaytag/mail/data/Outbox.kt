@@ -64,7 +64,7 @@ class Outbox(private val app: App) {
                 app.files.removeFiles(current)
                 // Die alte Fassung kommt erst in den Papierkorb, wenn die neue sicher ist.
                 current.replaces?.let { old ->
-                    runCatching { app.service.move(owner(old.accountId), old, Box.TRASH, Lane.BACKGROUND) }
+                    runCatching { app.service.move(owner(old.accountId), listOf(old), Box.TRASH, Lane.BACKGROUND) }
                 }
                 Outcome(current, message, error = false)
             } catch (e: Exception) {

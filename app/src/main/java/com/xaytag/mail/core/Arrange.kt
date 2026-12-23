@@ -63,13 +63,30 @@ fun replySubject(subject: String): String =
 fun quote(text: String, from: String): String =
     "\n\n$from wrote:\n" + text.trim().lines().joinToString("\n") { "> $it" }
 
-/** Grobe Textfassung einer HTML-Mail, nur fürs Zitieren. */
+private val entities = mapOf(
+    "nbsp" to " ", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "auml" to "ä", "ouml" to "ö", "uuml" to "ü",
+    "Auml" to "Ä", "Ouml" to "Ö", "Uuml" to "Ü", "szlig" to "ß", "aacute" to "á", "eacute" to "é", "iacute" to "í",
+    "oacute" to "ó", "uacute" to "ú", "ntilde" to "ñ", "euro" to "€", "copy" to "©", "ndash" to "–", "mdash" to "—",
+    "hellip" to "…", "rsquo" to "’", "lsquo" to "‘", "rdquo" to "”", "ldquo" to "“", "bdquo" to "„", "zwnj" to "", "amp" to "&",
+)
+
+private fun decodeEntity(match: MatchResult): String {
+    val name = match.groupValues[1]
+    val code = when {
+        name.startsWith("#x", ignoreCase = true) -> name.drop(2).toIntOrNull(16)
+        name.startsWith("#") -> name.drop(1).toIntOrNull()
+        else -> return entities[name] ?: match.value
+    }
+    return if (code != null && code > 0 && Character.isValidCodePoint(code)) String(Character.toChars(code)) else ""
+}
+
+/** Grobe Textfassung einer HTML-Mail, für Zitate und die Vorschau. */
 fun htmlToText(html: String): String = html
+    .replace(Regex("(?s)<!--.*?-->"), "")
     .replace(Regex("(?is)<(style|script|head)\\b.*?</\\1>"), "")
     .replace(Regex("(?i)<br\\s*/?>|</(p|div|tr|li|h[1-6])>"), "\n")
     .replace(Regex("(?s)<[^>]+>"), "")
-    .replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">")
-    .replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+    .replace(Regex("&(#?\\w+);"), ::decodeEntity)
     .replace(Regex("[ \\t]+"), " ")
     .replace(Regex("\\n\\s*\\n\\s*\\n+"), "\n\n")
     .trim()

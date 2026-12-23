@@ -138,15 +138,15 @@ class MailServiceTest {
         timed("Anhang 4 MB, neue Verbindung", 8000) { service.download(account, mail, 0, target) }
         assertArrayEquals(photo, target.readBytes())
         timed("Anhang 4 MB, bestehende Verbindung", 5000) { service.download(account, mail, 0, target) }
-        timed("Als gelesen markieren", 1500) { service.setRead(account, mail, true) }
+        timed("Als gelesen markieren", 1500) { service.setRead(account, listOf(mail), true) }
         assertTrue(service.headers(account, Category.INBOX, 50, listOf(mail), Lane.LISTS).single().read)
         assertEquals(0, service.headers(account, Category.UNREAD, 50, emptyList(), Lane.LISTS).size)
         var moved = mail
-        timed("In den Papierkorb", 2500) { moved = service.move(account, mail, Box.TRASH) ?: mail }
+        timed("In den Papierkorb", 2500) { moved = service.move(account, listOf(mail), Box.TRASH).firstOrNull() ?: mail }
         assertEquals(0, service.headers(account, Category.INBOX, 50, emptyList(), Lane.LISTS).size)
         assertEquals(1, service.headers(account, Category.TRASH, 50, emptyList(), Lane.LISTS).size)
         if (moved != mail) {
-            service.move(account, moved, Box.INBOX)
+            service.move(account, listOf(moved), Box.INBOX)
             assertEquals(1, service.headers(account, Category.INBOX, 50, emptyList(), Lane.LISTS).size)
         }
         println("ZEIT Anmeldungen insgesamt: ${imap.connections}")
@@ -173,6 +173,35 @@ class MailServiceTest {
         assertFalse(received.any { "geheim" in it.allHeaders.toList().joinToString { h -> h.value } })
         timed("Kopie in Sent, im Hintergrund", 10000) { storeCopy!!() }
         assertEquals("Foto", service.headers(account, Category.SENT, 50, emptyList(), Lane.LISTS).single().subject)
+    }
+
+    @Test fun handlesManyMailsAtOnce() {
+        val user = server.setUser("me@x.de", "me", "pw")
+        repeat(30) { i ->
+            user.deliver(MailFormat.build(
+                Session.getInstance(Properties()), account, Draft("a", to = "me@x.de", subject = "Nr $i", text = "x"), true,
+            ))
+        }
+        val service = service()
+        val all = service.headers(account, Category.INBOX, 50, emptyList(), Lane.LISTS)
+        assertEquals(31, all.size)
+        val some = all.filter { it.subject.startsWith("Nr") }.shuffled()
+        timed("30 Mails als gelesen markieren", 4000) { service.setRead(account, some, true) }
+        var moved = emptyList<com.xaytag.mail.core.MailHeader>()
+        timed("30 Mails verschieben", 5000) { moved = service.move(account, some, Box.TRASH) }
+        assertEquals("Foto", service.headers(account, Category.INBOX, 50, emptyList(), Lane.LISTS).single().subject)
+        val trash = service.headers(account, Category.TRASH, 50, emptyList(), Lane.LISTS)
+        assertTrue(trash.size == 30 && trash.all { it.read })
+        // Die zurückgegebenen Kennungen müssen zur richtigen Mail gehören, sonst holt Undo die falsche zurück.
+        moved.forEach { m -> assertEquals(m.subject, trash.single { it.uid == m.uid }.subject) }
+        if (moved.isNotEmpty()) {
+            service.move(account, moved.take(5), Box.INBOX)
+            assertEquals(
+                moved.take(5).map { it.subject }.toSet() + "Foto",
+                service.headers(account, Category.INBOX, 50, emptyList(), Lane.LISTS).map { it.subject }.toSet(),
+            )
+        }
+        println("ZEIT Undo-Kennungen: ${moved.size}")
     }
 
     @Test fun savesDraft() {

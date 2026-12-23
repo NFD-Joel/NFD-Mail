@@ -14,6 +14,7 @@ import com.xaytag.mail.core.Security
 import com.xaytag.mail.core.Server
 import com.xaytag.mail.core.SortMode
 import com.xaytag.mail.core.SwipeAction
+import com.xaytag.mail.core.ThemeMode
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -60,6 +61,18 @@ class AccountStore(context: Context) : AccountData {
         SortMode.entries.firstOrNull { it.name == prefs.getString("sort:$view", null) } ?: SortMode.DATE
 
     fun setSortMode(view: String, mode: SortMode) = prefs.edit().putString("sort:$view", mode.name).apply()
+
+    var theme: ThemeMode
+        get() = ThemeMode.entries.firstOrNull { it.name == prefs.getString("theme", null) } ?: ThemeMode.SYSTEM
+        set(value) = prefs.edit().putString("theme", value.name).apply()
+
+    var black: Boolean
+        get() = prefs.getBoolean("black", false)
+        set(value) = prefs.edit().putBoolean("black", value).apply()
+
+    var compact: Boolean
+        get() = prefs.getBoolean("compact", false)
+        set(value) = prefs.edit().putBoolean("compact", value).apply()
 
     var askedNotifications: Boolean
         get() = prefs.getBoolean("askedNotifications", false)

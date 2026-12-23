@@ -56,6 +56,7 @@ import com.xaytag.mail.core.Provider
 import com.xaytag.mail.core.Security
 import com.xaytag.mail.core.Server
 import com.xaytag.mail.core.SwipeAction
+import com.xaytag.mail.core.ThemeMode
 import com.xaytag.mail.core.looksWrong
 import java.util.UUID
 
@@ -79,6 +80,20 @@ fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
+            Heading("Appearance")
+            Picker("Theme", state.look.theme.label, ThemeMode.entries.map { it.label }) {
+                viewModel.setLook(state.look.copy(theme = ThemeMode.entries[it]))
+            }
+            ListItem(
+                headlineContent = { Text("Pure black") },
+                supportingContent = { Text("For dark mode. Saves some battery on OLED screens.") },
+                trailingContent = { Switch(state.look.black, { viewModel.setLook(state.look.copy(black = it)) }) },
+            )
+            ListItem(
+                headlineContent = { Text("Compact list") },
+                supportingContent = { Text("Shows more mails, without preview and attachments.") },
+                trailingContent = { Switch(state.look.compact, { viewModel.setLook(state.look.copy(compact = it)) }) },
+            )
             Heading("Swipe gestures")
             SwipePicker("Swipe right", state.swipeRight) { viewModel.setSwipes(it, state.swipeLeft) }
             SwipePicker("Swipe left", state.swipeLeft) { viewModel.setSwipes(state.swipeRight, it) }
@@ -229,18 +244,22 @@ private fun Heading(text: String) = Text(
 )
 
 @Composable
-private fun SwipePicker(title: String, current: SwipeAction, onPick: (SwipeAction) -> Unit) {
+private fun SwipePicker(title: String, current: SwipeAction, onPick: (SwipeAction) -> Unit) =
+    Picker(title, current.label, SwipeAction.entries.map { it.label }) { onPick(SwipeAction.entries[it]) }
+
+@Composable
+private fun Picker(title: String, current: String, options: List<String>, onPick: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         ListItem(
             modifier = Modifier.clickable { open = true },
             headlineContent = { Text(title) },
-            supportingContent = { Text(current.label) },
+            supportingContent = { Text(current) },
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            SwipeAction.entries.forEach { action ->
-                DropdownMenuItem(text = { Text(action.label) }, onClick = {
-                    onPick(action)
+            options.forEachIndexed { index, option ->
+                DropdownMenuItem(text = { Text(option) }, onClick = {
+                    onPick(index)
                     open = false
                 })
             }

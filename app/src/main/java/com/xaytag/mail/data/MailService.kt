@@ -180,21 +180,24 @@ class MailService(
             part.inputStream.use { input -> target.outputStream().use { input.copyTo(it, 1 shl 16) } }
         }
 
-    fun setRead(account: Account, mail: MailHeader, read: Boolean): Unit =
+    /** Ändert viele Mails eines Ordners mit einem einzigen Befehl. */
+    fun setRead(account: Account, mails: List<MailHeader>, read: Boolean): Unit =
         connected(account, Lane.READ, retry = true) { connection ->
-            find(kept(account, connection, mail.box), mail).setFlag(Flags.Flag.SEEN, read)
+            val folder = kept(account, connection, mails.first().box)
+            folder.setFlags(find(folder, mails).map { it.second }.toTypedArray(), Flags(Flags.Flag.SEEN), read)
         }
 
     /**
-     * Verschiebt eine Mail, löscht nie endgültig. Gibt die Mail am neuen Ort zurück, damit man es rückgängig machen
-     * kann, oder null, wenn der Server den neuen Ort nicht verrät.
+     * Verschiebt Mails eines Ordners, löscht nie endgültig. Gibt sie am neuen Ort zurück, damit man es rückgängig
+     * machen kann. Verrät der Server den neuen Ort nicht, ist die Liste leer.
      */
-    fun move(account: Account, mail: MailHeader, to: Box, lane: Lane = Lane.READ): MailHeader? =
+    fun move(account: Account, mails: List<MailHeader>, to: Box, lane: Lane = Lane.READ): List<MailHeader> =
         connected(account, lane, retry = false) { connection ->
             val target = folder(account, connection, to)
                 ?: error("This mailbox has no ${to.label} folder. Nothing was moved.")
-            val folder = kept(account, connection, mail.box)
-            val messages = arrayOf(find(folder, mail))
+            val folder = kept(account, connection, mails.first().box)
+            val found = find(folder, mails)
+            val messages = found.map { it.second }.toTypedArray()
             val ids = if (connection.move) {
                 if (connection.uidPlus) folder.moveUIDMessages(messages, target) else {
                     folder.moveMessages(messages, target)
@@ -205,12 +208,14 @@ class MailService(
                     folder.copyMessages(messages, target)
                     null
                 }
-                messages[0].setFlag(Flags.Flag.DELETED, true)
-                // Nur diese eine Mail aufräumen. Ohne UIDPLUS bleibt sie als gelöscht markiert und wird ausgeblendet.
+                folder.setFlags(messages, Flags(Flags.Flag.DELETED), true)
+                // Nur diese Mails aufräumen. Ohne UIDPLUS bleiben sie als gelöscht markiert und werden ausgeblendet.
                 if (connection.uidPlus) folder.expunge(messages)
                 copied
             }
-            ids?.firstOrNull()?.let { mail.copy(box = to, uidValidity = it.uidvalidity, uid = it.uid) }
+            ids?.toList().orEmpty().zip(found).mapNotNull { (id, pair) ->
+                id?.let { pair.first.copy(box = to, uidValidity = it.uidvalidity, uid = it.uid) }
+            }
         }
 
     /**
@@ -390,9 +395,15 @@ class MailService(
         }
     }
 
-    private fun find(folder: IMAPFolder, mail: MailHeader): Message {
-        check(folder.uidValidity == mail.uidValidity) { "This folder has changed. Please refresh." }
-        return folder.getMessageByUID(mail.uid) ?: error("This mail no longer exists on the server.")
+    private fun find(folder: IMAPFolder, mail: MailHeader): Message = find(folder, listOf(mail)).single().second
+
+    /** Mails, die ein anderes Gerät inzwischen gelöscht hat, fallen heraus, solange noch welche übrig sind. */
+    private fun find(folder: IMAPFolder, mails: List<MailHeader>): List<Pair<MailHeader, Message>> {
+        check(mails.all { it.uidValidity == folder.uidValidity }) { "This folder has changed. Please refresh." }
+        val messages = folder.getMessagesByUID(mails.map { it.uid }.toLongArray()).filterNotNull()
+            .filterNot { it.isExpunged }.associateBy { folder.getUID(it) }
+        return mails.mapNotNull { mail -> messages[mail.uid]?.let { mail to it } }
+            .ifEmpty { error("This mail no longer exists on the server.") }
     }
 
     private companion object {

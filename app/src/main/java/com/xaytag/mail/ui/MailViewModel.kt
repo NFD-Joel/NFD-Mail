@@ -18,6 +18,10 @@ import com.xaytag.mail.core.DraftFile
 import com.xaytag.mail.core.ListKey
 import com.xaytag.mail.core.MailBody
 import com.xaytag.mail.core.MailHeader
+import com.xaytag.mail.core.Preview
+import com.xaytag.mail.core.ThemeMode
+import com.xaytag.mail.core.matches
+import com.xaytag.mail.core.previewOf
 import com.xaytag.mail.core.ReadChanges
 import com.xaytag.mail.core.SortMode
 import com.xaytag.mail.core.SwipeAction
@@ -66,7 +70,9 @@ sealed interface Screen {
     data class Images(val mail: MailHeader, val images: List<Attachment>, val start: Int, val from: Screen) : Screen
 }
 
-data class Undo(val mail: MailHeader, val to: Box)
+data class Undo(val mails: List<MailHeader>, val to: Box)
+
+data class Look(val theme: ThemeMode = ThemeMode.SYSTEM, val black: Boolean = false, val compact: Boolean = false)
 
 data class Notice(val text: String, val undo: Undo? = null)
 
@@ -95,12 +101,20 @@ data class UiState(
     /** Was gerade im Hintergrund hochgeladen wird, nach Kennung des Entwurfs. */
     val uploads: Map<String, String> = emptyMap(),
     val preloadFiles: Boolean = true,
+    val previews: Map<String, Preview> = emptyMap(),
+    /** Ausgewählte Mails, nach Kennung. */
+    val picked: Set<String> = emptySet(),
+    val query: String = "",
+    val look: Look = Look(),
 ) {
     val shownKeys: List<ListKey>
         get() = accounts.filter { selected == null || it.id == selected }.map { ListKey(it.id, category) }
 
     val visibleMails: List<MailHeader>
         get() = shownKeys.flatMap { mailsFor(lists, it, kept.values) }
+            .let { all -> if (query.isBlank()) all else all.filter { matches(it, previews[it.key], query) } }
+
+    val pickedMails: List<MailHeader> get() = visibleMails.filter { it.key in picked }
 
     fun unread(accountId: String): Int = lists[ListKey(accountId, Category.INBOX)].orEmpty().count { !it.read }
 }
@@ -109,7 +123,7 @@ private const val UNIFIED = "alle"
 private const val PAGE = 50
 
 /** So viele der neuesten Mails werden vorab geladen, damit sie sich sofort öffnen. */
-private const val PRELOAD_MAILS = 15
+private const val PRELOAD_MAILS = 25
 
 /** Bis zu dieser Größe werden Anhänge beim Lesen einer Mail schon geladen. */
 private const val PRELOAD_LIMIT = 15_000_000L
@@ -156,6 +170,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             swipeRight = store.swipeRight(),
             swipeLeft = store.swipeLeft(),
             preloadFiles = store.preloadFiles,
+            look = Look(store.theme, store.black, store.compact),
             sort = store.sortMode(UNIFIED),
             screen = if (accounts.isEmpty()) Screen.AddAccount else Screen.Inbox,
         )
@@ -170,6 +185,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 s.copy(lists = rest.toMap().filterKeys { key -> s.accounts.any { it.id == key.accountId } } + s.lists)
             }
             restoreDraft()
+            launch { accounts.forEach { loadPreviews(it.id) } }
             refresh()
             warm()
             launch { outbox.uploads.collect { running -> _state.update { it.copy(uploads = running) } } }
@@ -219,12 +235,12 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     // --- Posteingang ---
 
     fun select(accountId: String?) {
-        _state.update { it.copy(selected = accountId, sort = store.sortMode(accountId ?: UNIFIED)) }
+        _state.update { it.copy(selected = accountId, sort = store.sortMode(accountId ?: UNIFIED), picked = emptySet()) }
         loadStale()
     }
 
     fun show(category: Category) {
-        _state.update { if (it.category == category) it else it.copy(category = category, kept = emptyMap()) }
+        _state.update { if (it.category == category) it else it.copy(category = category, kept = emptyMap(), picked = emptySet()) }
         loadStale()
     }
 
@@ -282,6 +298,16 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         }
         loadedAt[key] = System.currentTimeMillis()
         saveCache(key.accountId, key.category.box)
+        loadPreviews(key.accountId)
+    }
+
+    /** Holt Vorschauen schon geladener Mails vom Handy. Fragt nie den Server. */
+    private suspend fun loadPreviews(accountId: String) {
+        val s = state.value
+        val missing = s.lists.filterKeys { it.accountId == accountId }.values.flatten()
+            .distinctBy { it.key }.filter { it.key !in s.previews }
+        val found = io { missing.mapNotNull { m -> saved.preview(m)?.let { m.key to it } } }
+        if (found.isNotEmpty()) _state.update { it.copy(previews = it.previews + found) }
     }
 
     /** Lädt im Hintergrund die neuesten Mails und einmal pro Start die übrigen Kategorien. */
@@ -305,7 +331,13 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 state.value.lists[ListKey(account.id, Category.INBOX)].orEmpty()
                     .sortedByDescending { it.dateMillis }.take(PRELOAD_MAILS)
                     .forEach { mail ->
-                        attempt { io { if (!saved.has(mail)) saved.put(mail, service.body(account, mail, Lane.BACKGROUND)) } }
+                        attempt {
+                            if (io { saved.has(mail) }) return@attempt
+                            val preview = io {
+                                service.body(account, mail, Lane.BACKGROUND).let { saved.put(mail, it); previewOf(it) }
+                            }
+                            _state.update { it.copy(previews = it.previews + (mail.key to preview)) }
+                        }
                     }
                 if (preloaded.add(account.id)) {
                     for (category in Category.entries) {
@@ -338,9 +370,10 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             }
             bodies[mail.key] = body
             _state.update { if ((it.screen as? Screen.Read)?.mail?.key == mail.key) it.copy(body = body) else it }
+            if (mail.key !in state.value.previews) _state.update { it.copy(previews = it.previews + (mail.key to previewOf(body))) }
             preloadFiles(mail, body)
         }
-        if (!mail.read) setRead(mail, true)
+        if (!mail.read) setRead(listOf(mail), true)
     }
 
     fun setPreloadFiles(on: Boolean) {
@@ -350,77 +383,116 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     fun markUnread(mail: MailHeader) {
         back()
-        setRead(mail, false)
+        setRead(listOf(mail), false)
     }
 
     fun swipe(mail: MailHeader, effect: SwipeEffect) = when (effect) {
-        is SwipeEffect.SetRead -> setRead(mail, effect.read)
-        is SwipeEffect.Move -> move(mail, effect.to)
+        is SwipeEffect.SetRead -> setRead(listOf(mail), effect.read)
+        is SwipeEffect.Move -> move(listOf(mail), effect.to)
     }
 
+    // Jede Gruppe liegt in einem Ordner eines Kontos und braucht deshalb nur einen Befehl.
+    private fun groups(mails: List<MailHeader>) = mails.groupBy { it.accountId to it.box }.values
+
     /** Ändert die Anzeige sofort und nimmt sie zurück, wenn der Server ablehnt. */
-    private fun setRead(mail: MailHeader, read: Boolean) {
-        val account = account(mail.accountId) ?: return
+    fun setRead(mails: List<MailHeader>, read: Boolean) = groups(mails.filter { it.read != read || mails.size == 1 }).forEach { group ->
+        val account = account(group.first().accountId) ?: return@forEach
+        val keys = group.map { it.key }.toSet()
         fun showAs(value: Boolean) = _state.update { s ->
             s.copy(
-                lists = s.lists.mapValues { (_, list) ->
-                    list.map { if (it.key == mail.key) it.copy(read = value) else it }
-                },
-                kept = if (s.category == Category.UNREAD || mail.key in s.kept) {
-                    s.kept + (mail.key to mail.copy(read = value))
-                } else s.kept,
+                lists = s.lists.mapValues { (_, list) -> list.map { if (it.key in keys) it.copy(read = value) else it } },
+                kept = s.kept + group.filter { s.category == Category.UNREAD || it.key in s.kept }
+                    .associate { it.key to it.copy(read = value) },
             )
         }
         showAs(read)
-        readChanges.begin(mail.key, read)
+        keys.forEach { readChanges.begin(it, read) }
         action(onError = {
-            readChanges.failed(mail.key)
+            keys.forEach { readChanges.failed(it) }
             showAs(!read)
         }) {
-            io { service.setRead(account, mail, read) }
-            readChanges.done(mail.key, System.currentTimeMillis())
+            io { service.setRead(account, group, read) }
+            keys.forEach { readChanges.done(it, System.currentTimeMillis()) }
             if (!read) loadedAt.remove(ListKey(account.id, Category.UNREAD))
             saveCache(account.id)
         }
     }
 
-    fun move(mail: MailHeader, to: Box) {
-        val account = account(mail.accountId) ?: return
-        if (mail.box == to || mail.key in moved) return
-        if ((state.value.screen as? Screen.Read)?.mail?.key == mail.key) back()
+    fun move(mails: List<MailHeader>, to: Box) {
+        val open = (state.value.screen as? Screen.Read)?.mail?.key
+        if (mails.any { it.key == open }) back()
         // Aktuellen Stand nehmen: beim Lesen wurde die Mail vielleicht gerade als gelesen markiert.
-        val current = (state.value.kept.values + state.value.lists.values.flatten()).firstOrNull { it.key == mail.key } ?: mail
-        moved += mail.key
+        val latest = (state.value.lists.values.flatten() + state.value.kept.values).associateBy { it.key }
+        val groups = groups(mails.filter { it.box != to && it.key !in moved }.map { latest[it.key] ?: it })
+        if (groups.isEmpty()) return
+        val keys = groups.flatten().map { it.key }.toSet()
+        moved += keys
         _state.update { s ->
             s.copy(
-                lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key == mail.key } },
-                kept = s.kept - mail.key,
+                lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key in keys } },
+                kept = s.kept - keys,
+                picked = s.picked - keys,
             )
         }
-        action(onError = {
-            moved -= mail.key
-            insert(current)
-        }) {
-            val result = io { service.move(account, current, to) }
-            expire(account.id, to)
-            result?.let(::insert)
-            _state.update { it.copy(notice = Notice("Moved to ${to.label}", result?.let { m -> Undo(m, mail.box) })) }
-            saveCache(account.id)
+        action {
+            val results = mutableListOf<MailHeader>()
+            var done = 0
+            var problem: String? = null
+            for (group in groups) {
+                try {
+                    val account = account(group.first().accountId) ?: error("This account no longer exists")
+                    results += io { service.move(account, group, to) }
+                    done += group.size
+                    expire(account.id, to)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    moved -= group.map { it.key }.toSet()
+                    group.forEach(::insert)
+                    problem = explain(e)
+                }
+            }
+            results.forEach(::insert)
+            val from = groups.first().first().box
+            val text = problem ?: if (done == 1) "Moved to ${to.label}" else "Moved $done mails to ${to.label}"
+            _state.update { it.copy(notice = Notice(text, if (results.isEmpty()) null else Undo(results, from))) }
+            groups.map { it.first().accountId }.distinct().forEach { saveCache(it) }
         }
     }
 
-    fun undo(undo: Undo) {
-        val account = account(undo.mail.accountId) ?: return
-        action {
-            val restored = io { service.move(account, undo.mail, undo.to) }
-            moved += undo.mail.key
-            _state.update { s ->
-                s.copy(lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key == undo.mail.key } })
-            }
+    fun undo(undo: Undo) = action {
+        val keys = undo.mails.map { it.key }.toSet()
+        for (group in groups(undo.mails)) {
+            val account = account(group.first().accountId) ?: continue
+            val restored = io { service.move(account, group, undo.to) }
+            moved += group.map { it.key }
             expire(account.id, undo.to)
-            if (restored != null) insert(restored) else refresh()
-            saveCache(account.id)
+            restored.forEach(::insert)
         }
+        _state.update { s -> s.copy(lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key in keys } }) }
+        refresh()
+    }
+
+    // --- Auswahl, Suche und Aussehen ---
+
+    fun pick(mail: MailHeader) = _state.update {
+        it.copy(picked = if (mail.key in it.picked) it.picked - mail.key else it.picked + mail.key)
+    }
+
+    fun pickAll() = _state.update { s ->
+        val all = s.visibleMails.map { it.key }.toSet()
+        s.copy(picked = if (s.picked.containsAll(all)) emptySet() else all)
+    }
+
+    fun clearPicked() = _state.update { it.copy(picked = emptySet()) }
+
+    fun search(query: String) = _state.update { it.copy(query = query, picked = emptySet()) }
+
+    fun setLook(look: Look) {
+        store.theme = look.theme
+        store.black = look.black
+        store.compact = look.compact
+        _state.update { it.copy(look = look) }
     }
 
     /** Dieser Ordner hat sich geändert und wird beim nächsten Öffnen neu geladen. */
@@ -581,9 +653,9 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     // --- Anhänge ---
 
     /** Bilder zeigt die App selbst. Alles andere übernimmt die App, die der Nutzer dafür eingestellt hat. */
-    fun openAttachment(mail: MailHeader, attachment: Attachment) {
+    fun openAttachment(mail: MailHeader, attachment: Attachment, all: List<Attachment>) {
         if (!isImage(attachment)) return openExternally(mail, attachment)
-        val images = state.value.body?.attachments.orEmpty().filter(::isImage)
+        val images = all.filter(::isImage)
         val start = images.indexOf(attachment)
         if (start < 0) return openExternally(mail, attachment)
         _state.update { it.copy(screen = Screen.Images(mail, images, start, it.screen)) }
@@ -740,7 +812,11 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 is Screen.Images -> it.copy(screen = s.from)
                 Screen.AddAccount -> it.copy(screen = if (it.accounts.isEmpty()) Screen.AddAccount else Screen.Accounts)
                 // Im Posteingang führt "Zurück" erst zur normalen Ansicht.
-                Screen.Inbox -> it.copy(category = Category.INBOX, kept = emptyMap())
+                Screen.Inbox -> when {
+                    it.picked.isNotEmpty() -> it.copy(picked = emptySet())
+                    it.query.isNotEmpty() -> it.copy(query = "")
+                    else -> it.copy(category = Category.INBOX, kept = emptyMap())
+                }
                 else -> it.copy(screen = Screen.Inbox, body = null)
             }
         }

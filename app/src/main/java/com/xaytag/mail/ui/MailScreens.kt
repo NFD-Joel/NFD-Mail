@@ -1,6 +1,9 @@
 package com.xaytag.mail.ui
 
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
+import android.view.ContextThemeWrapper
 import android.net.Uri
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -51,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,10 +62,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.xaytag.mail.R
 import com.xaytag.mail.core.Box as MailBox
 import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.formatSize
@@ -81,6 +87,8 @@ fun BackButton(onClick: () -> Unit) {
 fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snackbar: SnackbarHostState) {
     var images by remember(mail.key) { mutableStateOf(false) }
     var moveMenu by remember(mail.key) { mutableStateOf(false) }
+    val dark = LocalDark.current
+    var original by remember(mail.key) { mutableStateOf(false) }
     var webFailed by remember(mail.key) { mutableStateOf(false) }
     val body = state.body
     var saving by rememberSaveable(mail.key) { mutableIntStateOf(-1) }
@@ -112,7 +120,7 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
                         Icon(Icons.Filled.Email, contentDescription = "Mark as unread")
                     }
                     if (mail.box != MailBox.TRASH) {
-                        IconButton(onClick = { viewModel.move(mail, MailBox.TRASH) }) {
+                        IconButton(onClick = { viewModel.move(listOf(mail), MailBox.TRASH) }) {
                             Icon(Icons.Filled.Delete, contentDescription = "Move to Trash")
                         }
                     }
@@ -126,9 +134,18 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
                                 .forEach { target ->
                                     DropdownMenuItem(text = { Text("Move to ${target.label}") }, onClick = {
                                         moveMenu = false
-                                        viewModel.move(mail, target)
+                                        viewModel.move(listOf(mail), target)
                                     })
                                 }
+                            if (dark && body?.html != null) {
+                                DropdownMenuItem(
+                                    text = { Text(if (original) "Darken this mail" else "Show original colors") },
+                                    onClick = {
+                                        moveMenu = false
+                                        original = !original
+                                    },
+                                )
+                            }
                         }
                     }
                 },
@@ -155,7 +172,7 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
                 if (body != null && body.attachments.isNotEmpty()) {
                     Column(Modifier.padding(top = 8.dp).heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
                         body.attachments.forEach { attachment ->
-                            FileRow(attachment.name, attachment.size, { viewModel.openAttachment(mail, attachment) }) {
+                            FileRow(attachment.name, attachment.size, { viewModel.openAttachment(mail, attachment, body.attachments) }) {
                                 TextButton(
                                     enabled = !state.busy,
                                     onClick = {
@@ -174,7 +191,7 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
             HorizontalDivider()
             when {
                 body == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                body.html != null && !webFailed -> HtmlView(body.html, images, Modifier.fillMaxSize()) { webFailed = true }
+                body.html != null && !webFailed -> HtmlView(body.html, images, dark && !original, Modifier.fillMaxSize()) { webFailed = true }
                 else -> SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     Text(body.text ?: body.html?.let(::htmlToText) ?: "(No text)", Modifier.padding(16.dp))
                 }
@@ -199,11 +216,20 @@ private fun FileRow(name: String, size: Long, onClick: (() -> Unit)?, action: @C
 
 /** Zeigt HTML ohne JavaScript und ohne Dateizugriff. Externe Inhalte sind gesperrt, bis man sie freigibt. */
 @Composable
-private fun HtmlView(html: String, loadImages: Boolean, modifier: Modifier, onFailed: () -> Unit) {
-    AndroidView(
+private fun HtmlView(html: String, loadImages: Boolean, dark: Boolean, modifier: Modifier, onFailed: () -> Unit) {
+    val background = if (dark) MaterialTheme.colorScheme.background.toArgb() else android.graphics.Color.WHITE
+    // Der WebView richtet sich nach dem Thema, mit dem er erzeugt wurde. Beim Umschalten also neu erzeugen.
+    key(dark) { AndroidView(
         modifier = modifier,
         factory = { context ->
-            WebView(context).apply {
+            val night = Configuration(context.resources.configuration).apply {
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                    if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+            }
+            val themed = ContextThemeWrapper(context, R.style.Theme_NfdMail).apply { applyOverrideConfiguration(night) }
+            WebView(themed).apply {
+                if (Build.VERSION.SDK_INT >= 33) settings.isAlgorithmicDarkeningAllowed = dark
+                setBackgroundColor(background)
                 settings.javaScriptEnabled = false
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
@@ -223,7 +249,7 @@ private fun HtmlView(html: String, loadImages: Boolean, modifier: Modifier, onFa
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         // Links nur nach Antippen und nur im Browser öffnen.
                         if (request.hasGesture() && request.url.scheme in setOf("http", "https")) {
-                            runCatching { view.context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(request.url.toString()))) }
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(request.url.toString()))) }
                         }
                         return true
                     }
@@ -239,7 +265,7 @@ private fun HtmlView(html: String, loadImages: Boolean, modifier: Modifier, onFa
             }
         },
         onRelease = { it.destroy() },
-    )
+    ) }
 }
 
 private const val VIEWPORT = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
