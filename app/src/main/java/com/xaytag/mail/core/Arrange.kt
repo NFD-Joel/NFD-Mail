@@ -84,7 +84,7 @@ private fun decodeEntity(match: MatchResult): String {
 fun htmlToText(html: String): String = html
     .replace(Regex("(?s)<!--.*?-->"), "")
     .replace(Regex("(?is)<(style|script|head)\\b.*?</\\1>"), "")
-    .replace(Regex("(?i)<br\\s*/?>|</(p|div|tr|li|h[1-6])>"), "\n")
+    .replace(Regex("(?i)<br\\s*/?>|</?(p|div|tr|li|h[1-6])\\b[^>]*>"), "\n")
     .replace(Regex("(?s)<[^>]+>"), "")
     .replace(Regex("&(#?\\w+);"), ::decodeEntity)
     .replace(Regex("[ \\t]+"), " ")
