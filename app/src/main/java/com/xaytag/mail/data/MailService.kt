@@ -247,7 +247,11 @@ class MailService(
         }
 
     /** Schließt eine Verbindung, die vorerst nicht mehr gebraucht wird. */
-    fun close(accountId: String, lane: Lane) = discard("$accountId/$lane")
+    fun close(accountId: String, lane: Lane) {
+        val key = "$accountId/$lane"
+        // Wartet, bis eine laufende Aufgabe fertig ist.
+        synchronized(locks.computeIfAbsent(key) { Any() }) { discard(key) }
+    }
 
     fun forget(accountId: String) {
         tokens.remove(accountId)

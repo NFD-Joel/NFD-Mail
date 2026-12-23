@@ -66,12 +66,16 @@ object MailFormat {
     private fun addresses(message: MimeMessage, type: Message.RecipientType): List<InternetAddress> =
         runCatching { message.getRecipients(type)?.filterIsInstance<InternetAddress>() }.getOrNull().orEmpty()
 
-    /** Unfertige Adressen in Entwürfen lassen sich nicht zerlegen. Dann kommt der Text so zurück, wie er ist. */
-    private fun field(message: MimeMessage, type: Message.RecipientType, draft: Boolean): String =
-        addresses(message, type).joinToString(", ") { it.toUnicodeString() }.ifBlank {
-            // Jede Kopfzeile ist eine eigene Anfrage an den Server, also nur wenn nötig.
-            if (!draft) "" else message.getHeader(type.toString(), ", ")?.let { readable(MimeUtility.unfold(it)) }.orEmpty()
-        }
+    /**
+     * Bei Entwürfen zählt die Kopfzeile selbst: Server ergänzen unfertige Adressen sonst eigenmächtig.
+     * Bei anderen Mails reicht die Übersicht, die schon geladen ist. Jede Kopfzeile wäre eine eigene Anfrage.
+     */
+    private fun field(message: MimeMessage, type: Message.RecipientType, draft: Boolean): String {
+        if (!draft) return addresses(message, type).joinToString(", ") { it.toUnicodeString() }
+        val header = message.getHeader(type.toString(), ", ")?.let(MimeUtility::unfold) ?: return ""
+        return runCatching { InternetAddress.parse(header, true).joinToString(", ") { it.toUnicodeString() } }
+            .getOrElse { readable(header) }
+    }
 
     fun build(session: Session, account: Account, draft: Draft, strict: Boolean): MimeMessage {
         val message = PrivateMessage(session, account.email.substringAfter('@'))
