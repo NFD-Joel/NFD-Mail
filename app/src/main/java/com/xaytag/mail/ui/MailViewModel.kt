@@ -907,6 +907,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun show(screen: Screen) = _state.update { it.copy(screen = screen) }
 
     fun back() {
+        if (state.value.screen == Screen.Inbox && state.value.picked.isEmpty()) searchJob?.cancel()
         state.value.let { s ->
             // Nichts geändert: ohne Nachfrage schließen, aber Kopien und Sicherung trotzdem wegräumen.
             if (s.screen is Screen.Compose && !s.busy && s.draft != null && s.draft == s.draftStart) return discardDraft()
@@ -924,7 +925,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 // Im Posteingang führt "Zurück" erst zur normalen Ansicht.
                 Screen.Inbox -> when {
                     it.picked.isNotEmpty() -> it.copy(picked = emptySet())
-                    it.query.isNotEmpty() -> it.copy(query = "", found = emptyList(), searchNote = null)
+                    it.query.isNotEmpty() -> it.copy(query = "", found = emptyList(), searchRunning = false, searchNote = null)
                     else -> it.copy(category = Category.INBOX, kept = emptyMap())
                 }
                 else -> it.copy(screen = Screen.Inbox, body = null)
