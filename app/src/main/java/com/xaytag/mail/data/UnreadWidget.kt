@@ -28,7 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Widget mit der Zahl der ungelesenen Mails und den zwei neuesten. */
+/** Widget mit der Zahl der ungelesenen Mails und den drei neuesten. */
 class UnreadWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         schedule(context)
@@ -85,21 +85,21 @@ class UnreadWidget : AppWidgetProvider() {
                 val unread = mailsFor(lists, ListKey(account.id, Category.UNREAD))
                 total += unread.size + app.store.hiddenUnread(account.id)
                 unread
-            }.sortedByDescending { it.dateMillis }.take(2)
+            }.sortedByDescending { it.dateMillis }.take(3)
             val rows = mails.map { it to app.bodies.preview(it)?.text.orEmpty() }
             val manager = AppWidgetManager.getInstance(app)
             ids.forEach { id ->
                 val views = if (Build.VERSION.SDK_INT >= 31) {
                     RemoteViews(mapOf(
                         SizeF(140f, 100f) to views(app, R.layout.widget_flat, total, rows),
-                        SizeF(140f, 140f) to views(app, R.layout.widget_small, total, rows),
-                        SizeF(140f, 195f) to views(app, R.layout.widget_large, total, rows),
+                        SizeF(140f, 182f) to views(app, R.layout.widget_small, total, rows),
+                        SizeF(140f, 255f) to views(app, R.layout.widget_large, total, rows),
                     ))
                 } else {
                     val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
                     val layout = when {
-                        height < 140 -> R.layout.widget_flat
-                        height < 195 -> R.layout.widget_small
+                        height < 182 -> R.layout.widget_flat
+                        height < 255 -> R.layout.widget_small
                         else -> R.layout.widget_large
                     }
                     views(app, layout, total, rows)
@@ -116,6 +116,7 @@ class UnreadWidget : AppWidgetProvider() {
             val rows = listOf(
                 intArrayOf(R.id.mail1, R.id.sender1, R.id.time1, R.id.subject1, R.id.preview1),
                 intArrayOf(R.id.mail2, R.id.sender2, R.id.time2, R.id.subject2, R.id.preview2),
+                intArrayOf(R.id.mail3, R.id.sender3, R.id.time3, R.id.subject3, R.id.preview3),
             )
             rows.forEachIndexed { i, (row, sender, time, subject, preview) ->
                 val item = mails.getOrNull(i)
@@ -154,7 +155,7 @@ class UnreadWidget : AppWidgetProvider() {
                         app.store.cacheHeaders(inboxKey, inbox.map { it.copy(read = it.key !in open) })
                     }
                     app.store.setHiddenUnread(account.id, total - mails.size)
-                    mails.take(2).filterNot { app.bodies.has(it) }.forEach { mail ->
+                    mails.take(3).filterNot { app.bodies.has(it) }.forEach { mail ->
                         runCatching { app.bodies.put(mail, app.service.body(account, mail, Lane.BACKGROUND)) }
                     }
                 }
