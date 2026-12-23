@@ -118,12 +118,13 @@ private const val PRELOAD_LIMIT = 15_000_000L
 private const val FRESH_MS = 30_000L
 
 class MailViewModel(app: Application) : AndroidViewModel(app) {
-    private val store = (app as App).store
-    private val service = app.service
-    private val files = app.files
-    private val downloads = app.downloads
-    private val outbox = app.outbox
-    private val saved = app.bodies
+    private val shared = app as App
+    private val store = shared.store
+    private val service = shared.service
+    private val files = shared.files
+    private val downloads = shared.downloads
+    private val outbox = shared.outbox
+    private val saved = shared.bodies
     private var awakeAt = System.currentTimeMillis()
     private var autosave: Job? = null
 
