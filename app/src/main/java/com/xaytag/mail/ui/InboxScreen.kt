@@ -458,7 +458,7 @@ private fun SectionHeader(title: String, unread: Int, total: Int, open: Boolean,
             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            (if (unread > 0) "$unread new, " else "") + "$total" + if (open) "" else " (collapsed)",
+            (if (unread > 0) "$unread new" else "$total") + if (open) "" else " (collapsed)",
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
