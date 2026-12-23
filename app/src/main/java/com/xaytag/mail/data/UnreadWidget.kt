@@ -86,7 +86,8 @@ class UnreadWidget : AppWidgetProvider() {
                 total += unread.size + app.store.hiddenUnread(account.id)
                 unread
             }.sortedByDescending { it.dateMillis }.take(3)
-            val rows = mails.map { it to app.bodies.preview(it)?.text.orEmpty() }
+            val hidden = !app.store.widgetDetails
+            val rows = if (hidden) emptyList() else mails.map { it to app.bodies.preview(it)?.text.orEmpty() }
             val manager = AppWidgetManager.getInstance(app)
             ids.forEach { id ->
                 val views = if (Build.VERSION.SDK_INT >= 31) {
@@ -114,6 +115,7 @@ class UnreadWidget : AppWidgetProvider() {
             val views = RemoteViews(context.packageName, layout)
             views.setTextViewText(R.id.count, if (total > 999) "999+" else "$total")
             views.setContentDescription(R.id.count, "$total unread")
+            if (mails.isEmpty() && total > 0) views.setTextViewText(R.id.empty, "Tap to read")
             views.setViewVisibility(R.id.empty, if (mails.isEmpty()) View.VISIBLE else View.GONE)
             val rows = listOf(
                 intArrayOf(R.id.mail1, R.id.sender1, R.id.time1, R.id.subject1, R.id.preview1),

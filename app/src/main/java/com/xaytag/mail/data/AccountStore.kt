@@ -80,6 +80,15 @@ class AccountStore(context: Context) : AccountData {
         get() = prefs.getBoolean("compact", false)
         set(value) = prefs.edit().putBoolean("compact", value).apply()
 
+    var lock: Boolean
+        get() = prefs.getBoolean("lock", false)
+        set(value) = prefs.edit().putBoolean("lock", value).apply()
+
+    /** Ob das Widget Absender und Betreff zeigt oder nur die Zahl. */
+    var widgetDetails: Boolean
+        get() = prefs.getBoolean("widgetDetails", true)
+        set(value) = prefs.edit().putBoolean("widgetDetails", value).apply()
+
     var conversations: Boolean
         get() = prefs.getBoolean("conversations", true)
         set(value) = prefs.edit().putBoolean("conversations", value).apply()

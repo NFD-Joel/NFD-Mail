@@ -4,6 +4,8 @@
     <!-- Damit der Versand weiterläuft, wenn man die App verlässt. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- App-Sperre über die Abfrage des Systems. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <application
         android:name=".App"
         android:allowBackup="false"

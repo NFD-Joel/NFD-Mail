@@ -169,6 +169,20 @@ class CoreTest {
         assertEquals(emptyList<String>(), referenceIds(null, null))
         assertEquals(12, referenceIds((1..50).joinToString(" ") { "<$it@x>" }, "<50@x>").size)
     }
+    @Test fun links() {
+        assertEquals(listOf("example.com", "shop.com.py", "bbc.co.uk", "x.de", "10.0.0.1"),
+            listOf("a.b.example.com", "mail.shop.com.py", "www.bbc.co.uk", "x.de", "10.0.0.1").map(::siteOf))
+        val html = "<p><a class='b' href=\"https://evil.example/pay?a=1&amp;b=2\"><b>https://www.paypal.com/login</b></a> " +
+            "<a href='https://click.shop.de/x'>www.shop.de</a> <a href='https://t.co/1'>Read more here</a></p>"
+        val evil = inspectLink("https://evil.example/pay?a=1&b=2", html)
+        assertEquals("evil.example", evil.site)
+        assertEquals(listOf("The mail shows www.paypal.com, but this link goes to evil.example."), evil.warnings)
+        assertEquals(emptyList<String>(), inspectLink("https://click.shop.de/x", html).warnings)
+        assertEquals(emptyList<String>(), inspectLink("https://t.co/1", html).warnings)
+        val odd = inspectLink("http://paypal.com@xn--pypal-4ve.com/a", null)
+        assertEquals("xn--pypal-4ve.com" to 3, odd.site to odd.warnings.size)
+        assertEquals(2, inspectLink("http://192.168.0.5/x", null).warnings.size)
+    }
     @Test fun fileNames() {
         assertEquals("_.._etc_passwd", safeFileName("/../etc/passwd"))
         assertEquals("_etc", safeFileName("../etc"))

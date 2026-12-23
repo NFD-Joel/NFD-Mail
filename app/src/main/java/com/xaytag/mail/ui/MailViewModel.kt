@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -43,6 +44,7 @@ import com.xaytag.mail.App
 import com.xaytag.mail.data.DeviceCode
 import com.xaytag.mail.data.Lane
 import com.xaytag.mail.data.MailFormat
+import com.xaytag.mail.data.MailService
 import com.xaytag.mail.data.MicrosoftAuth
 import com.xaytag.mail.data.Outcome
 import com.xaytag.mail.data.UnreadWidget
@@ -80,6 +82,15 @@ sealed interface Screen {
 }
 
 data class Undo(val mails: List<MailHeader>, val to: Box)
+
+/** Rückfrage vor dem endgültigen Löschen: einzelne Mails oder ein ganzer Ordner. */
+data class Erase(
+    val mails: List<MailHeader> = emptyList(),
+    val box: Box = Box.TRASH,
+    val folders: Map<String, MailService.Contents> = emptyMap(),
+) {
+    val count: Int get() = if (folders.isEmpty()) mails.size else folders.values.sumOf { it.count }
+}
 
 data class Look(
     val theme: ThemeMode = ThemeMode.SYSTEM, val black: Boolean = false, val compact: Boolean = false,
@@ -121,6 +132,10 @@ data class UiState(
     val found: List<MailHeader> = emptyList(),
     val searchRunning: Boolean = false,
     val searchNote: String? = null,
+    val erase: Erase? = null,
+    val locked: Boolean = false,
+    val lockOn: Boolean = false,
+    val widgetDetails: Boolean = true,
     val look: Look = Look(),
 ) {
     val shownKeys: List<ListKey>
@@ -164,6 +179,9 @@ data class UiState(
 private const val UNIFIED = "alle"
 private const val PAGE = 50
 
+/** Erst nach dieser Zeit im Hintergrund verlangt die App-Sperre wieder den Fingerabdruck. */
+private const val LOCK_AFTER_MS = 60_000L
+
 /** So viele der neuesten Mails werden vorab geladen, damit sie sich sofort öffnen. */
 private const val PRELOAD_MAILS = 25
 
@@ -182,6 +200,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     private val outbox = shared.outbox
     private val saved = shared.bodies
     private var awakeAt = System.currentTimeMillis()
+    private var leftAt = SystemClock.elapsedRealtime()
     private var autosave: Job? = null
 
     /** Unfertige Mails, die sich öffnen, sobald das Schreibfenster frei ist. */
@@ -213,6 +232,9 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             swipeRight = store.swipeRight(),
             swipeLeft = store.swipeLeft(),
             preloadFiles = store.preloadFiles,
+            locked = store.lock,
+            lockOn = store.lock,
+            widgetDetails = store.widgetDetails,
             look = Look(store.theme, store.black, store.compact, store.conversations),
             sort = store.sortMode(UNIFIED),
             screen = if (accounts.isEmpty()) Screen.AddAccount else Screen.Inbox,
@@ -238,6 +260,10 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Beim Zurückkehren in die App: Listen auffrischen und Verbindungen aufbauen, bevor man etwas antippt. */
     fun wake() {
+        // Kurz etwas anderes öffnen, etwa die Dateiauswahl, soll nicht gleich sperren.
+        if (state.value.lockOn && SystemClock.elapsedRealtime() - leftAt > LOCK_AFTER_MS) {
+            _state.update { it.copy(locked = true, askSaveDraft = false, erase = null) }
+        }
         val now = System.currentTimeMillis()
         if (now - awakeAt < 60_000) return
         awakeAt = now
@@ -245,7 +271,80 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         warm()
     }
 
-    fun asleep() { awakeAt = System.currentTimeMillis() }
+    fun asleep() {
+        awakeAt = System.currentTimeMillis()
+        leftAt = SystemClock.elapsedRealtime()
+    }
+
+    fun unlock() = _state.update { it.copy(locked = false) }
+
+    /** Beim Einschalten zeigt auch das Widget nur noch die Zahl, sonst wäre die Sperre halb offen. */
+    fun setLock(on: Boolean) {
+        store.lock = on
+        _state.update { it.copy(lockOn = on) }
+        if (on) setWidgetDetails(false)
+    }
+
+    fun setWidgetDetails(on: Boolean) {
+        store.widgetDetails = on
+        _state.update { it.copy(widgetDetails = on) }
+        viewModelScope.launch { io { UnreadWidget.draw(shared) } }
+    }
+
+    fun tell(text: String) = _state.update { it.copy(notice = Notice(text)) }
+
+    // --- Endgültig löschen ---
+
+    fun askErase(mails: List<MailHeader>) = _state.update { it.copy(erase = Erase(mails)) }
+
+    /** Fragt erst den Server, wie viel im Ordner liegt, damit die Rückfrage die echte Zahl nennt. */
+    fun askEmpty(box: Box) = busy {
+        val accounts = state.value.shownKeys.mapNotNull { account(it.accountId) }
+        val folders = io { accounts.associate { it.id to service.contents(it, box) } }.filterValues { it.count > 0 }
+        _state.update {
+            if (folders.isEmpty()) it.copy(notice = Notice("${box.label} is already empty")) else it.copy(erase = Erase(box = box, folders = folders))
+        }
+    }
+
+    fun cancelErase() = _state.update { it.copy(erase = null) }
+
+    fun confirmErase() {
+        val erase = state.value.erase ?: return
+        _state.update { it.copy(erase = null, picked = emptySet()) }
+        if ((state.value.screen as? Screen.Read)?.mail?.key in erase.mails.map { it.key }) back()
+        val hidden = if (erase.folders.isEmpty()) erase.mails else state.value.lists
+            .filterKeys { it.accountId in erase.folders && it.category.box == erase.box }.values.flatten()
+            .filter { mail -> mail.uid <= erase.folders.getValue(mail.accountId).lastUid }
+        val keys = hidden.map { it.key }.toSet()
+        moved += keys
+        _state.update { s ->
+            s.copy(
+                lists = s.lists.mapValues { (_, list) -> list.filterNot { it.key in keys } },
+                found = s.found.filterNot { it.key in keys },
+            )
+        }
+        action(onError = {
+            // Was wirklich noch da ist, weiß nur der Server.
+            moved -= keys
+            refresh()
+        }) {
+            io {
+                if (erase.folders.isEmpty()) groups(erase.mails).forEach { group ->
+                    account(group.first().accountId)?.let { service.deleteForever(it, group) }
+                } else erase.folders.forEach { (id, contents) -> account(id)?.let { service.empty(it, erase.box, contents) } }
+            }
+            _state.update { it.copy(notice = Notice(if (erase.count == 1) "Deleted" else "Deleted ${erase.count} mails")) }
+            hidden.map { it.accountId }.distinct().forEach { saveCache(it) }
+            erase.folders.keys.forEach { expire(it, erase.box) }
+            if (erase.folders.isNotEmpty()) refresh()
+        }
+    }
+
+    /** Ein mailto-Link öffnet das Schreibfenster. */
+    fun composeTo(address: String) {
+        val s = state.value
+        startDraft(Draft(s.selected ?: s.accounts.firstOrNull()?.id ?: return, to = address))
+    }
 
     private fun warm() = state.value.accounts.forEach { account ->
         viewModelScope.launch { io { runCatching { service.warm(account) } } }

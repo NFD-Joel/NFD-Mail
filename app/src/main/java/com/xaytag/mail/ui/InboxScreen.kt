@@ -296,10 +296,9 @@ private fun PickBar(state: UiState, viewModel: MailViewModel) {
                 Icon(painterResource(R.drawable.ic_archive), contentDescription = "Archive")
             }
         }
-        if (state.category.box != MailBox.TRASH) {
-            IconButton(onClick = { viewModel.move(mails, MailBox.TRASH) }) {
-                Icon(Icons.Filled.Delete, contentDescription = "Move to Trash")
-            }
+        val inTrash = mails.isNotEmpty() && mails.all { it.box == MailBox.TRASH }
+        IconButton(onClick = { if (inTrash) viewModel.askErase(mails) else viewModel.move(mails, MailBox.TRASH) }) {
+            Icon(Icons.Filled.Delete, contentDescription = if (inTrash) "Delete forever" else "Move to Trash")
         }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
@@ -375,6 +374,10 @@ private fun TitleRow(state: UiState, viewModel: MailViewModel) {
             (if (state.searching) "Results" else state.category.label) + if (account != null) ", ${chipName(account, state.accounts)}" else "",
             Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
+        val box = state.category.box
+        if (!state.searching && (box == MailBox.TRASH || box == MailBox.SPAM)) {
+            TextButton(onClick = { viewModel.askEmpty(box) }, enabled = !state.busy) { Text("Empty") }
+        }
         if (!state.searching) Box {
             TextButton(onClick = { menu = true }) {
                 Icon(painterResource(R.drawable.ic_sort), null, Modifier.size(18.dp))

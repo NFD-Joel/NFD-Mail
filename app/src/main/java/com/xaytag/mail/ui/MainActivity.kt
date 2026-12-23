@@ -39,9 +39,27 @@ class MainActivity : ComponentActivity() {
         if (intent.action == UnreadWidget.OPEN_UNREAD) viewModel.openUnread()
     }
 
+    /** Nach einem Abbruch nicht sofort wieder fragen, sondern auf den Knopf warten. */
+    private var askOnResume = false
+
     override fun onStart() {
         super.onStart()
         viewModel.wake()
+        askOnResume = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (askOnResume && viewModel.state.value.locked) unlock()
+        askOnResume = false
+    }
+
+    private fun unlock() {
+        if (!isPhoneSecure(this)) {
+            // Ohne Gerätesperre lässt sich nichts abfragen. Sie zu entfernen verlangt selbst den Code.
+            viewModel.unlock()
+            viewModel.tell("App lock is off because this phone has no screen lock")
+        } else confirmOwner(this, "Unlock NFD Mail") { if (it) viewModel.unlock() }
     }
 
     override fun onStop() {
@@ -69,7 +87,15 @@ class MainActivity : ComponentActivity() {
             }
             // Hier oben gemerkt, damit die Liste nach dem Lesen einer Mail an derselben Stelle steht.
             val memory = remember(state.category, state.selected, state.sort) { InboxMemory() }
-            CompositionLocalProvider(LocalDark provides dark) { MaterialTheme(colorScheme = colors) {
+            LaunchedEffect(state.lockOn) {
+                // Blendet den Inhalt in der App-Übersicht aus, Screenshots bleiben möglich.
+                if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!state.lockOn)
+            }
+            val confirm: (String, () -> Unit) -> Unit = { title, onOk ->
+                if (!isPhoneSecure(this)) viewModel.tell("Set up a screen lock in the phone settings first")
+                else confirmOwner(this, title) { if (it) onOk() }
+            }
+            CompositionLocalProvider(LocalDark provides dark, LocalConfirmOwner provides confirm) { MaterialTheme(colorScheme = colors) {
                 val snackbar = remember { SnackbarHostState() }
                 LaunchedEffect(state.notice) {
                     state.notice?.let { notice ->
@@ -100,6 +126,11 @@ class MainActivity : ComponentActivity() {
                     is Screen.Read -> ReadScreen(screen.mail, state, viewModel, snackbar)
                     is Screen.Images -> ImageScreen(screen, viewModel, snackbar)
                     is Screen.Compose -> ComposeScreen(state, viewModel, snackbar)
+                }
+                state.erase?.takeIf { !state.locked }?.let { EraseDialog(it, viewModel) }
+                if (state.locked) {
+                    LockScreen { unlock() }
+                    BackHandler { moveTaskToBack(true) }
                 }
             } }
         }

@@ -281,6 +281,40 @@ class MailService(
             }
         }
 
+    /** Stand eines Ordners, bevor man ihn leert. Was danach ankommt, bleibt verschont. */
+    data class Contents(val count: Int, val uidValidity: Long, val lastUid: Long)
+
+    fun contents(account: Account, box: Box): Contents = connected(account, Lane.READ, retry = true) { connection ->
+        if (folder(account, connection, box) == null) return@connected Contents(0, 0, 0)
+        val folder = kept(account, connection, box)
+        val count = folder.messageCount
+        Contents(count, folder.uidValidity, if (count == 0) 0 else folder.getUID(folder.getMessage(count)))
+    }
+
+    /** Löscht endgültig. Nur aus Papierkorb und Spam, und nur nach Rückfrage in der Oberfläche. */
+    fun deleteForever(account: Account, mails: List<MailHeader>): Unit =
+        connected(account, Lane.READ, retry = false) { connection ->
+            val folder = kept(account, connection, mails.first().box)
+            erase(connection, folder, mails.first().box, find(folder, mails).map { it.second })
+        }
+
+    fun empty(account: Account, box: Box, contents: Contents): Unit = connected(account, Lane.READ, retry = false) { connection ->
+        if (contents.count == 0) return@connected
+        val folder = kept(account, connection, box)
+        check(folder.uidValidity == contents.uidValidity) { "This folder has changed. Nothing was deleted." }
+        erase(connection, folder, box, folder.getMessagesByUID(1, contents.lastUid).filterNotNull())
+    }
+
+    private fun erase(connection: Connection, folder: IMAPFolder, box: Box, messages: List<Message>) {
+        check(box == Box.TRASH || box == Box.SPAM) { "Only mails in Trash or Spam can be deleted forever." }
+        if (messages.isEmpty()) return
+        folder.setFlags(messages.toTypedArray(), Flags(Flags.Flag.DELETED), true)
+        // Manche Server (Gmail) räumen schon beim Markieren auf.
+        val left = messages.filterNot { it.isExpunged }.toTypedArray()
+        if (left.isEmpty()) return
+        if (connection.uidPlus) folder.expunge(left) else folder.expunge()
+    }
+
     /**
      * Sendet die Mail und kehrt zurück, sobald der Server sie angenommen hat. Legt der Anbieter gesendete Mails nicht
      * selbst ab, kommt das als Nacharbeit zurück: dafür muss die ganze Mail ein zweites Mal hochgeladen werden.

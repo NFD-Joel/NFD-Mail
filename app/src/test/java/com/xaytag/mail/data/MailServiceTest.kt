@@ -230,6 +230,30 @@ class MailServiceTest {
         assertEquals(1, threads.getValue(mails.first { it.subject == "Foto" }.key).size)
     }
 
+    @Test fun deletesForeverOnlyFromTrash() {
+        val user = server.setUser("me@x.de", "me", "pw")
+        fun deliver(subject: String) = user.deliver(MailFormat.build(
+            Session.getInstance(Properties()), account, Draft("a", to = "me@x.de", subject = subject, text = "x"), true,
+        ))
+        repeat(5) { deliver("Nr $it") }
+        val service = service()
+        fun inbox() = service.headers(account, Category.INBOX, 50, emptyList(), Lane.LISTS)
+        fun trash() = service.headers(account, Category.TRASH, 50, emptyList(), Lane.LISTS).map { it.subject }.toSet()
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { service.deleteForever(account, inbox().take(1)) }
+        assertEquals(6, inbox().size)
+        val trashed = service.move(account, inbox().filter { it.subject.startsWith("Nr") }, Box.TRASH)
+        assertEquals(5, trashed.size)
+        service.deleteForever(account, trashed.filter { it.subject == "Nr 2" })
+        assertEquals(setOf("Nr 0", "Nr 1", "Nr 3", "Nr 4"), trash())
+        // Was nach der Rückfrage noch in den Papierkorb kommt, bleibt liegen.
+        val contents = service.contents(account, Box.TRASH)
+        assertEquals(4, contents.count)
+        service.move(account, inbox(), Box.TRASH)
+        service.empty(account, Box.TRASH, contents)
+        assertEquals(setOf("Foto"), trash())
+        assertEquals(0, service.contents(account, Box.SPAM).count)
+    }
+
     @Test fun savesDraft() {
         val service = service()
         service.saveDraft(account, draft().copy(to = "eva@", files = emptyList()))

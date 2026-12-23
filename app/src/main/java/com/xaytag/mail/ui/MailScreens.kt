@@ -60,12 +60,16 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,7 +77,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xaytag.mail.R
 import com.xaytag.mail.core.Box as MailBox
+import com.xaytag.mail.core.LinkInfo
 import com.xaytag.mail.core.MailHeader
+import com.xaytag.mail.core.inspectLink
 import com.xaytag.mail.core.formatSize
 import com.xaytag.mail.core.htmlToText
 import com.xaytag.mail.core.shortDate
@@ -93,6 +99,8 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
     var images by remember(mail.key) { mutableStateOf(false) }
     var moveMenu by remember(mail.key) { mutableStateOf(false) }
     val dark = LocalDark.current
+    var link by remember(mail.key) { mutableStateOf<LinkInfo?>(null) }
+    link?.let { LinkDialog(it) { link = null } }
     var original by remember(mail.key) { mutableStateOf(false) }
     var webFailed by remember(mail.key) { mutableStateOf(false) }
     val body = state.body
@@ -124,10 +132,11 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
                     IconButton(onClick = { viewModel.markUnread(mail) }) {
                         Icon(Icons.Filled.Email, contentDescription = "Mark as unread")
                     }
-                    if (mail.box != MailBox.TRASH) {
-                        IconButton(onClick = { viewModel.move(listOf(mail), MailBox.TRASH) }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Move to Trash")
-                        }
+                    val inTrash = mail.box == MailBox.TRASH
+                    IconButton(onClick = {
+                        if (inTrash) viewModel.askErase(listOf(mail)) else viewModel.move(listOf(mail), MailBox.TRASH)
+                    }) {
+                        Icon(Icons.Filled.Delete, contentDescription = if (inTrash) "Delete forever" else "Move to Trash")
                     }
                     Box {
                         IconButton(onClick = { moveMenu = true }) {
@@ -198,13 +207,72 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
             HorizontalDivider()
             when {
                 body == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                body.html != null && !webFailed -> HtmlView(body.html, images, dark && !original, Modifier.fillMaxSize()) { webFailed = true }
+                body.html != null && !webFailed -> HtmlView(body.html, images, dark && !original, Modifier.fillMaxSize(), onLink = { url ->
+                    if (url.startsWith("mailto:", ignoreCase = true)) {
+                        viewModel.composeTo(Uri.decode(url.substringAfter(':').substringBefore('?')))
+                    } else link = inspectLink(url, body.html)
+                }) { webFailed = true }
                 else -> SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     Text(body.text ?: body.html?.let(::htmlToText) ?: "(No text)", Modifier.padding(16.dp))
                 }
             }
         }
     }
+}
+
+/** Zeigt vor dem Öffnen, wohin ein Link wirklich führt. */
+@Composable
+private fun LinkDialog(link: LinkInfo, onDone: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("Open this link?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(link.site.ifEmpty { link.host }, style = MaterialTheme.typography.titleLarge)
+                link.warnings.forEach { Text(it, color = MaterialTheme.colorScheme.error) }
+                SelectionContainer {
+                    Text(
+                        if (link.url.length > 600) link.url.take(600) + "…" else link.url,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.url))) }
+                onDone()
+            }) { Text("Open") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(link.url))
+                    onDone()
+                }) { Text("Copy") }
+                TextButton(onClick = onDone) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+@Composable
+fun EraseDialog(erase: Erase, viewModel: MailViewModel) {
+    val what = if (erase.count == 1) "1 mail" else "${erase.count} mails"
+    AlertDialog(
+        onDismissRequest = { viewModel.cancelErase() },
+        title = { Text(if (erase.folders.isEmpty()) "Delete forever?" else "Empty ${erase.box.label}?") },
+        text = {
+            val names = viewModel.state.value.accounts.filter { it.id in erase.folders }.joinToString(", ") { it.email }
+            Text("$what will be deleted from the server" + (if (names.isEmpty()) "" else " ($names)") + ". This cannot be undone.")
+        },
+        confirmButton = {
+            TextButton(onClick = { viewModel.confirmErase() }) { Text("Delete $what", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = { viewModel.cancelErase() }) { Text("Cancel") } },
+    )
 }
 
 /** Blättert durch die Mails einer Unterhaltung. Antippen zeigt alle auf einen Blick. */
@@ -273,7 +341,8 @@ private fun FileRow(name: String, size: Long, onClick: (() -> Unit)?, action: @C
 
 /** Zeigt HTML ohne JavaScript und ohne Dateizugriff. Externe Inhalte sind gesperrt, bis man sie freigibt. */
 @Composable
-private fun HtmlView(html: String, loadImages: Boolean, dark: Boolean, modifier: Modifier, onFailed: () -> Unit) {
+private fun HtmlView(html: String, loadImages: Boolean, dark: Boolean, modifier: Modifier, onLink: (String) -> Unit, onFailed: () -> Unit) {
+    val follow by rememberUpdatedState(onLink)
     val background = if (dark) MaterialTheme.colorScheme.background.toArgb() else android.graphics.Color.WHITE
     // Der WebView richtet sich nach dem Thema, mit dem er erzeugt wurde. Beim Umschalten also neu erzeugen.
     key(dark) { AndroidView(
@@ -304,9 +373,9 @@ private fun HtmlView(html: String, loadImages: Boolean, dark: Boolean, modifier:
                     }
 
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        // Links nur nach Antippen und nur im Browser öffnen.
-                        if (request.hasGesture() && request.url.scheme in setOf("http", "https")) {
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(request.url.toString()))) }
+                        // Nur nach Antippen, und nie ohne Rückfrage.
+                        if (request.hasGesture() && request.url.scheme?.lowercase() in setOf("http", "https", "mailto")) {
+                            follow(request.url.toString())
                         }
                         return true
                     }

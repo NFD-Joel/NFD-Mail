@@ -104,6 +104,22 @@ fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
             Heading("Swipe gestures")
             SwipePicker("Swipe right", state.swipeRight) { viewModel.setSwipes(it, state.swipeLeft) }
             SwipePicker("Swipe left", state.swipeLeft) { viewModel.setSwipes(state.swipeRight, it) }
+            Heading("Security")
+            val confirm = LocalConfirmOwner.current
+            ListItem(
+                headlineContent = { Text("App lock") },
+                supportingContent = { Text("Asks for your fingerprint or screen lock after one minute away.") },
+                trailingContent = {
+                    Switch(state.lockOn, { on ->
+                        confirm(if (on) "Turn on app lock" else "Turn off app lock") { viewModel.setLock(on) }
+                    })
+                },
+            )
+            ListItem(
+                headlineContent = { Text("Show mails in widget") },
+                supportingContent = { Text("Off: only the number is visible on the home screen.") },
+                trailingContent = { Switch(state.widgetDetails, { viewModel.setWidgetDetails(it) }) },
+            )
             Heading("Attachments")
             ListItem(
                 headlineContent = { Text("Load attachments in advance") },
