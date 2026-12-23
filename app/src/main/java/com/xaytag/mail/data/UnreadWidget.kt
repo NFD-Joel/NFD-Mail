@@ -91,12 +91,18 @@ class UnreadWidget : AppWidgetProvider() {
             ids.forEach { id ->
                 val views = if (Build.VERSION.SDK_INT >= 31) {
                     RemoteViews(mapOf(
-                        SizeF(140f, 100f) to views(app, R.layout.widget_small, total, rows),
-                        SizeF(140f, 180f) to views(app, R.layout.widget_large, total, rows),
+                        SizeF(140f, 100f) to views(app, R.layout.widget_flat, total, rows),
+                        SizeF(140f, 140f) to views(app, R.layout.widget_small, total, rows),
+                        SizeF(140f, 195f) to views(app, R.layout.widget_large, total, rows),
                     ))
                 } else {
                     val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
-                    views(app, if (height in 1..179) R.layout.widget_small else R.layout.widget_large, total, rows)
+                    val layout = when {
+                        height < 140 -> R.layout.widget_flat
+                        height < 195 -> R.layout.widget_small
+                        else -> R.layout.widget_large
+                    }
+                    views(app, layout, total, rows)
                 }
                 manager.updateAppWidget(id, views)
             }
@@ -116,7 +122,7 @@ class UnreadWidget : AppWidgetProvider() {
                 views.setViewVisibility(row, if (item == null) View.GONE else View.VISIBLE)
                 val (mail, text) = item ?: return@forEachIndexed
                 views.setTextViewText(sender, mail.person)
-                views.setTextViewText(time, shortDate(mail.dateMillis))
+                if (layout != R.layout.widget_flat) views.setTextViewText(time, shortDate(mail.dateMillis))
                 views.setTextViewText(subject, mail.subject.ifBlank { "(No subject)" })
                 if (layout == R.layout.widget_large) {
                     views.setTextViewText(preview, text)
