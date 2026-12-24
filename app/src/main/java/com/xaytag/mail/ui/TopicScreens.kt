@@ -1,8 +1,6 @@
 package com.xaytag.mail.ui
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,13 +9,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -38,30 +32,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.xaytag.mail.R
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.ruleDomain
 import com.xaytag.mail.core.topicOf
-
-/** Kategorien, in denen gerade etwas liegt. Leere bleiben weg, damit die Zeile kurz ist. */
-@Composable
-fun TopicChips(state: UiState, viewModel: MailViewModel) {
-    val counts = state.topicCounts
-    if (counts.size < 2 && state.topic == null) return
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        FilterChip(state.topic == null, { viewModel.filter(null) }, { Text("All") })
-        counts.forEach { (topic, unread) ->
-            FilterChip(
-                state.topic == topic.id,
-                { viewModel.filter(if (state.topic == topic.id) null else topic.id) },
-                { Text(if (unread > 0) "${topic.name}  $unread" else topic.name) },
-            )
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,7 +65,7 @@ fun TopicsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHos
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (own != null) {
                                 IconButton(onClick = { viewModel.setTopics(topics.without(own)) }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "Remove ${topic.name}")
+                                    Icon(painterResource(R.drawable.trash), contentDescription = "Remove ${topic.name}")
                                 }
                             }
                             Switch(topic.id !in topics.hidden, { on ->
@@ -123,7 +99,7 @@ fun TopicsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHos
                     supportingContent = { Text(topics.all.firstOrNull { it.id == id }?.name.orEmpty()) },
                     trailingContent = {
                         IconButton(onClick = { viewModel.setTopics(topics.copy(rules = topics.rules - sender)) }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Remove assignment for $sender")
+                            Icon(painterResource(R.drawable.close), contentDescription = "Remove assignment for $sender")
                         }
                     },
                 )

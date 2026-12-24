@@ -2,7 +2,7 @@
 
 Mail-Client für Android/GrapheneOS (ab Android 10). Keine Google-Dienste, kein Tracking, kein eigener Server.
 
-**Stand:** 0.11, frühe Testversion.
+**Stand:** 0.12, frühe Testversion.
 
 - Gemeinsamer Posteingang und ein eigener pro Konto
 - Sortierung nach Datum, Ungelesen, Absender oder Konto
@@ -19,6 +19,7 @@ Mail-Client für Android/GrapheneOS (ab Android 10). Keine Google-Dienste, kein 
 - Mehrere Mails auswählen, Vorschau in der Liste, Dunkelmodus auch für HTML-Mails
 - Bilder direkt in der App ansehen, Senden im Hintergrund
 - Entwürfe, auch nach einem Absturz wieder da
+- Helles und dunkles Aussehen in Grau, farbige Absender-Quadrate abschaltbar unter Settings > Color accents
 - Wischgesten, frei wählbar unter Settings
 - Passwörter verschlüsselt mit dem Android Keystore, externe Bilder blockiert
 

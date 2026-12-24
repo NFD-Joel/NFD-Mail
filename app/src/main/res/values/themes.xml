@@ -2,5 +2,7 @@
     <style name="Theme.NfdMail" parent="@android:style/Theme.DeviceDefault.DayNight">
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
+        <!-- Gleiche Farbe wie die App, damit beim Start nichts aufblitzt. -->
+        <item name="android:windowBackground">@color/ground</item>
     </style>
 </resources>

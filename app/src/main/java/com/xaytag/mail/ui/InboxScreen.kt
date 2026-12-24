@@ -30,15 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -47,14 +38,33 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -94,9 +104,7 @@ import com.xaytag.mail.core.swipeEffect
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val unreadBlue = Color(0xFF378ADD)
-
-private val folders = listOf(Category.SENT, Category.DRAFTS, Category.ARCHIVE, Category.SPAM, Category.TRASH)
+private val folders = listOf(Category.INBOX, Category.SENT, Category.DRAFTS, Category.ARCHIVE, Category.SPAM, Category.TRASH)
 
 /** Was die Liste sich merkt, während man eine Mail liest. */
 class InboxMemory {
@@ -117,10 +125,21 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
     }
     val picking = state.picked.isNotEmpty()
     val showAccount = state.selected == null && state.accounts.size > 1
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    var searching by rememberSaveable { mutableStateOf(false) }
+    BackHandler(searching && state.query.isEmpty()) { searching = false }
+    BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
 
-    Scaffold(
-        topBar = { if (picking) PickBar(state, viewModel) else SearchBar(state, viewModel) },
-        bottomBar = { BottomBar(state, viewModel) },
+    ModalNavigationDrawer({ FolderDrawer(state, viewModel) { scope.launch { drawer.close() } } }, drawerState = drawer, gesturesEnabled = drawer.isOpen) { Scaffold(
+        topBar = { InboxHeader(state, viewModel, searching || state.query.isNotEmpty(), { searching = it }) { scope.launch { drawer.open() } } },
+        bottomBar = { if (picking) PickActions(state, viewModel) },
+        floatingActionButton = {
+            if (!picking) FloatingActionButton(
+                { viewModel.compose() }, Modifier.size(64.dp), RoundedCornerShape(22.dp), MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer,
+                FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
+            ) { Icon(painterResource(R.drawable.edit), "Write", Modifier.size(28.dp)) }
+        },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
@@ -148,14 +167,8 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
                 }
                 LazyColumn(
                     Modifier.fillMaxSize().dragSelect(memory.list, order, state.picked, { memory.list.keyAt(it) as? String }) { viewModel.setPicked(it) },
-                    memory.list, PaddingValues(bottom = 24.dp),
+                    memory.list, PaddingValues(bottom = 110.dp),
                 ) {
-                    item(key = "title") {
-                        Column {
-                            TitleRow(state, viewModel)
-                            TopicChips(state, viewModel)
-                        }
-                    }
                     sections.forEach { section ->
                         val open = section.id !in memory.collapsed
                         item(key = "section:${section.id}") {
@@ -186,7 +199,6 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
                                         onFile = { file -> viewModel.openAttachment(mail, file, state.previews[mail.key]?.files.orEmpty()) },
                                     )
                                 }
-                                HorizontalDivider(Modifier.padding(start = 68.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                             }
                         }
                     }
@@ -213,212 +225,152 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
             }
         }
     }
+    }
 }
 
+/** Großer Titel, Filter und Suche. Beim Auswählen gleich hoch, damit die Liste nicht unter dem Finger wegspringt. */
 @Composable
-private fun SearchBar(state: UiState, viewModel: MailViewModel) {
-    val focus = LocalFocusManager.current
-    var menu by remember { mutableStateOf(false) }
-    Row(
-        Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().height(48.dp)
-            .clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(start = 16.dp, end = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.width(12.dp))
-        BasicTextField(
-            state.query, { viewModel.search(it) }, Modifier.weight(1f).semantics { contentDescription = "Search mail" },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-            decorationBox = { field ->
-                if (state.query.isEmpty()) Text("Search mail", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                field()
-            },
-        )
-        if (state.query.isNotEmpty()) {
-            IconButton(onClick = {
-                viewModel.search("")
-                focus.clearFocus()
-            }) { Icon(Icons.Filled.Close, contentDescription = "Clear search") }
-        }
-        Box {
-            val current = state.accounts.firstOrNull { it.id == state.selected }
-            Avatar(
-                if (current != null) initials(current.email) else "All", current?.email ?: "all", 36,
-                Modifier.clip(CircleShape).clickable(onClickLabel = "Switch account") { menu = true },
-            )
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                if (state.accounts.size > 1) {
-                    AccountItem("All accounts", state.accounts.sumOf { state.unread(it.id) }, state.selected == null) {
-                        menu = false
-                        viewModel.select(null)
-                    }
-                    state.accounts.forEach { account ->
-                        AccountItem(account.email, state.unread(account.id), state.selected == account.id) {
-                            menu = false
-                            viewModel.select(account.id)
-                        }
-                    }
-                    HorizontalDivider()
+private fun InboxHeader(state: UiState, viewModel: MailViewModel, searching: Boolean, onSearch: (Boolean) -> Unit, onMenu: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val count = state.pickedRows.size
+    val inbox = state.category.box == MailBox.INBOX
+    Column(Modifier.background(colors.background).statusBarsPadding().padding(top = 10.dp, bottom = 6.dp)) {
+        Row(Modifier.heightIn(min = 52.dp).padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            when {
+                count > 0 -> {
+                    IconButton({ viewModel.clearPicked() }, Modifier.padding(start = 6.dp)) { Icon(painterResource(R.drawable.close), "Cancel selection") }
+                    Text("$count selected", Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.titleLarge)
+                    TextButton({ viewModel.pickAll() }) { Text("Select all") }
                 }
-                DropdownMenuItem(text = { Text("Settings") }, onClick = {
-                    menu = false
-                    viewModel.show(Screen.Accounts)
-                })
+                searching -> SearchField(state, viewModel) { onSearch(false) }
+                else -> {
+                    val account = state.accounts.firstOrNull { it.id == state.selected }
+                    Column(Modifier.weight(1f).padding(start = 20.dp)) {
+                        Text(if (inbox) "Inbox" else state.category.label, style = MaterialTheme.typography.headlineLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (account != null && state.accounts.size > 1) Text(account.email, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    val box = state.category.box
+                    if (box == MailBox.TRASH || box == MailBox.SPAM) TextButton({ viewModel.askEmpty(box) }, enabled = !state.busy) { Text("Empty") }
+                    IconButton({ onSearch(true) }) { Icon(painterResource(R.drawable.search), "Search mail") }
+                    SortButton(state, viewModel)
+                    IconButton(onMenu) { Icon(painterResource(R.drawable.menu), "Folders and accounts") }
+                }
+            }
+        }
+        if (inbox && !searching) {
+            val unread = state.accounts.filter { state.selected == null || it.id == state.selected }.sumOf { state.unread(it.id) }
+            val only = state.category == Category.UNREAD
+            Row(
+                Modifier.fillMaxWidth().alpha(if (count > 0) 0.4f else 1f).horizontalScroll(rememberScrollState()).padding(20.dp, 8.dp, 20.dp, 4.dp),
+                Arrangement.spacedBy(8.dp),
+            ) {
+                Choice("All", !only && state.topic == null, count == 0) { viewModel.filter(null); viewModel.show(Category.INBOX) }
+                Choice(if (unread > 0) "Unread  $unread" else "Unread", only, count == 0) { viewModel.show(if (only) Category.INBOX else Category.UNREAD) }
+                val topics = state.topicCounts
+                if (topics.size >= 2 || state.topic != null) topics.forEach { (topic, new) ->
+                    Choice(if (new > 0) "${topic.name}  $new" else topic.name, state.topic == topic.id, count == 0) { viewModel.filter(if (state.topic == topic.id) null else topic.id) }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun AccountItem(name: String, unread: Int, selected: Boolean, onClick: () -> Unit) = DropdownMenuItem(
-    text = { Text(name, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-    trailingIcon = { if (unread > 0) Text("$unread") },
-    onClick = onClick,
-)
+private fun RowScope.SearchField(state: UiState, viewModel: MailViewModel, onClose: () -> Unit) {
+    val keyboard = LocalFocusManager.current
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (state.query.isEmpty()) focus.requestFocus() }
+    IconButton({ viewModel.search(""); keyboard.clearFocus(); onClose() }, Modifier.padding(start = 6.dp)) { Icon(painterResource(R.drawable.back), "Close search") }
+    BasicTextField(
+        state.query, { viewModel.search(it) }, Modifier.weight(1f).padding(horizontal = 6.dp).focusRequester(focus).semantics { contentDescription = "Search mail" },
+        singleLine = true,
+        textStyle = MaterialTheme.typography.titleMedium.copy(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Normal),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { keyboard.clearFocus() }),
+        decorationBox = { field ->
+            if (state.query.isEmpty()) Text("Search all mail", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            field()
+        },
+    )
+    if (state.query.isNotEmpty()) IconButton({ viewModel.search(""); focus.requestFocus() }) { Icon(painterResource(R.drawable.close), "Clear search") }
+}
 
-/** Ersetzt die Suche, solange Mails ausgewählt sind. */
 @Composable
-private fun PickBar(state: UiState, viewModel: MailViewModel) {
+private fun SortButton(state: UiState, viewModel: MailViewModel) = Box {
+    var menu by remember { mutableStateOf(false) }
+    val now = if (state.sort == SortMode.TOPIC && !canSortByTopic(state)) SortMode.DATE else state.sort
+    IconButton({ menu = true }) { Icon(painterResource(R.drawable.ic_sort), "Sort: ${now.label}", tint = if (now == SortMode.DATE) LocalContentColor.current else MaterialTheme.colorScheme.primary) }
+    DropdownMenu(menu, { menu = false }) {
+        SortMode.entries.filter { it != SortMode.TOPIC || canSortByTopic(state) }.forEach { mode ->
+            DropdownMenuItem(
+                { Text(mode.label, fontWeight = if (mode == now) FontWeight.Bold else FontWeight.Normal) },
+                { menu = false; viewModel.sortBy(mode) },
+                trailingIcon = if (mode == now) ({ Icon(painterResource(R.drawable.check), null) }) else null,
+            )
+        }
+    }
+}
+
+/** Was mit den ausgewählten Mails geht, direkt sichtbar. */
+@Composable
+private fun PickActions(state: UiState, viewModel: MailViewModel) {
     var menu by remember { mutableStateOf(false) }
     val groups = state.pickedRows
     val mails = groups.flatMap { it.mails }
     val anyUnread = groups.any { !it.head.read }
-    Row(
-        Modifier.background(MaterialTheme.colorScheme.secondaryContainer).statusBarsPadding().fillMaxWidth().height(64.dp)
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = { viewModel.clearPicked() }) { Icon(Icons.Filled.Close, contentDescription = "Cancel selection") }
-        Text("${groups.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-        IconButton(onClick = {
+    val inTrash = mails.isNotEmpty() && mails.all { it.box == MailBox.TRASH }
+    Actions {
+        Action(if (anyUnread) R.drawable.ic_read else R.drawable.ic_unread, if (anyUnread) "Read" else "Unread") {
             viewModel.mark(groups, anyUnread)
             viewModel.clearPicked()
-        }) {
-            Icon(
-                painterResource(if (anyUnread) R.drawable.ic_read else R.drawable.ic_unread),
-                contentDescription = if (anyUnread) "Mark as read" else "Mark as unread",
-            )
         }
-        if (state.category.box != MailBox.ARCHIVE) {
-            IconButton(onClick = { viewModel.move(mails, MailBox.ARCHIVE) }) {
-                Icon(painterResource(R.drawable.ic_archive), contentDescription = "Archive")
-            }
-        }
-        val inTrash = mails.isNotEmpty() && mails.all { it.box == MailBox.TRASH }
-        IconButton(onClick = { if (inTrash) viewModel.askErase(mails) else viewModel.move(mails, MailBox.TRASH) }) {
-            Icon(Icons.Filled.Delete, contentDescription = if (inTrash) "Delete forever" else "Move to Trash")
-        }
-        Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Select all") }, onClick = {
-                    menu = false
-                    viewModel.pickAll()
-                })
-                if (canSortByTopic(state)) {
-                    DropdownMenuItem(text = { Text("Change category") }, onClick = {
-                        menu = false
-                        viewModel.askAssign(groups.map { it.head })
-                    })
-                }
+        if (state.category.box != MailBox.ARCHIVE) Action(R.drawable.ic_archive, "Archive") { viewModel.move(mails, MailBox.ARCHIVE) }
+        if (canSortByTopic(state)) Action(R.drawable.tag, "Category") { viewModel.askAssign(groups.map { it.head }) }
+        Box(Modifier.weight(1f)) {
+            Row { Action(R.drawable.ic_folder, "Move") { menu = true } }
+            DropdownMenu(menu, { menu = false }) {
                 listOf(MailBox.INBOX, MailBox.SPAM).filter { it != state.category.box }.forEach { target ->
-                    DropdownMenuItem(text = { Text("Move to ${target.label}") }, onClick = {
-                        menu = false
-                        viewModel.move(mails, target)
-                    })
+                    DropdownMenuItem({ Text("Move to ${target.label}") }, { menu = false; viewModel.move(mails, target) })
                 }
             }
         }
+        Action(R.drawable.trash, if (inTrash) "Erase" else "Delete") { if (inTrash) viewModel.askErase(mails) else viewModel.move(mails, MailBox.TRASH) }
     }
 }
 
 @Composable
-private fun BottomBar(state: UiState, viewModel: MailViewModel) = NavigationBar {
-    var menu by remember { mutableStateOf(false) }
-    val unread = state.accounts.filter { state.selected == null || it.id == state.selected }.sumOf { state.unread(it.id) }
-    NavigationBarItem(
-        selected = state.category == Category.INBOX,
-        onClick = { viewModel.show(Category.INBOX) },
-        icon = {
-            BadgedBox(badge = { if (unread > 0) Badge { Text(if (unread > 99) "99+" else "$unread") } }) {
-                Icon(painterResource(R.drawable.ic_inbox), null)
+private fun FolderDrawer(state: UiState, viewModel: MailViewModel, close: () -> Unit) = ModalDrawerSheet {
+    @Composable fun entry(name: String, icon: Int, on: Boolean, count: Int, work: () -> Unit) = NavigationDrawerItem(
+        { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) }, on, { close(); work() }, Modifier.padding(horizontal = 12.dp),
+        icon = { Icon(painterResource(icon), null) }, badge = { if (count > 0) Text("$count") }, shape = RoundedCornerShape(16.dp),
+    )
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+        Text("NFD Mail", Modifier.padding(28.dp, 22.dp, 28.dp, 12.dp), style = MaterialTheme.typography.titleLarge)
+        val shown = state.accounts.filter { state.selected == null || it.id == state.selected }.sumOf { state.unread(it.id) }
+        folders.forEach { category ->
+            val icon = when (category) {
+                Category.SENT -> R.drawable.send
+                Category.DRAFTS -> R.drawable.draft
+                Category.ARCHIVE -> R.drawable.ic_archive
+                Category.SPAM -> R.drawable.spam
+                Category.TRASH -> R.drawable.trash
+                else -> R.drawable.ic_inbox
             }
-        },
-        label = { Text("Inbox") },
-    )
-    NavigationBarItem(
-        selected = state.category == Category.UNREAD,
-        onClick = { viewModel.show(Category.UNREAD) },
-        icon = { Icon(painterResource(R.drawable.ic_unread), null) },
-        label = { Text("Unread") },
-    )
-    NavigationBarItem(
-        selected = state.category in folders,
-        onClick = { menu = true },
-        icon = {
-            Icon(painterResource(R.drawable.ic_folder), null)
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                folders.forEach { category ->
-                    DropdownMenuItem(
-                        text = { Text(category.label, fontWeight = if (category == state.category) FontWeight.Bold else FontWeight.Normal) },
-                        onClick = {
-                            menu = false
-                            viewModel.show(category)
-                        },
-                    )
-                }
-            }
-        },
-        label = { Text(if (state.category in folders) state.category.label else "Folders", maxLines = 1) },
-    )
-    NavigationBarItem(
-        selected = false,
-        onClick = { viewModel.compose() },
-        icon = { Icon(Icons.Filled.Edit, null) },
-        label = { Text("Write") },
-    )
+            entry(category.label, icon, state.category.box == category.box, if (category == Category.INBOX) shown else 0) { viewModel.show(category) }
+        }
+        if (state.accounts.size > 1) {
+            HorizontalDivider(Modifier.padding(28.dp, 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            entry("All accounts", R.drawable.account, state.selected == null, state.accounts.sumOf { state.unread(it.id) }) { viewModel.select(null) }
+            state.accounts.forEach { a -> entry(a.email, R.drawable.account, state.selected == a.id, state.unread(a.id)) { viewModel.select(a.id) } }
+        }
+        HorizontalDivider(Modifier.padding(28.dp, 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
+        entry("Settings", R.drawable.settings, false, 0) { viewModel.show(Screen.Accounts) }
+    }
 }
 
 /** Kategorien gibt es nur für Empfangenes. */
 private fun canSortByTopic(state: UiState) = state.topics.on && state.category.box == MailBox.INBOX
-
-@Composable
-private fun TitleRow(state: UiState, viewModel: MailViewModel) {
-    var menu by remember { mutableStateOf(false) }
-    val account = state.accounts.firstOrNull { it.id == state.selected }
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            (if (state.searching) "Results" else state.category.label) + if (account != null) ", ${chipName(account, state.accounts)}" else "",
-            Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        val box = state.category.box
-        if (!state.searching && (box == MailBox.TRASH || box == MailBox.SPAM)) {
-            TextButton(onClick = { viewModel.askEmpty(box) }, enabled = !state.busy) { Text("Empty") }
-        }
-        if (!state.searching) Box {
-            TextButton(onClick = { menu = true }) {
-                Icon(painterResource(R.drawable.ic_sort), null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text((if (state.sort == SortMode.TOPIC && !canSortByTopic(state)) SortMode.DATE else state.sort).label)
-            }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                SortMode.entries.filter { it != SortMode.TOPIC || canSortByTopic(state) }.forEach { mode ->
-                    DropdownMenuItem(
-                        text = { Text(mode.label, fontWeight = if (mode == state.sort) FontWeight.Bold else FontWeight.Normal) },
-                        onClick = {
-                            menu = false
-                            viewModel.sortBy(mode)
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
 
 /**
  * Zeile, die man nach links oder rechts wischen kann. Ausgelöst wird genau einmal, beim Loslassen,
@@ -436,7 +388,7 @@ private fun SwipeRow(
     val effect = if (offset > 0) right else if (offset < 0) left else null
     val armed = abs(offset) > width * 0.25f
     Box(
-        Modifier.fillMaxWidth().onSizeChanged { width = it.width }.draggable(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(18.dp)).onSizeChanged { width = it.width }.draggable(
             state = rememberDraggableState { delta ->
                 offset = (offset + delta).coerceIn(
                     if (left == null) 0f else -width.toFloat(),
@@ -461,12 +413,11 @@ private fun SwipeRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, if (offset > 0) Alignment.Start else Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val icon = effect.icon()
-                if (icon != null) Icon(painterResource(icon), null, tint = content2) else Icon(Icons.Filled.Delete, null, tint = content2)
+                Icon(painterResource(effect.icon()), null, tint = content2)
                 Text(effect.label, color = content2)
             }
         }
-        Box(Modifier.offset { IntOffset(offset.roundToInt(), 0) }.background(MaterialTheme.colorScheme.background)) { content() }
+        Box(Modifier.offset { IntOffset(offset.roundToInt(), 0) }.background(MaterialTheme.colorScheme.surfaceContainerLow)) { content() }
     }
 }
 
@@ -478,12 +429,12 @@ private fun chipName(account: Account, all: List<Account>): String =
 @Composable
 private fun SectionHeader(title: String, unread: Int, total: Int, open: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(20.dp, 12.dp, 20.dp, 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
             (if (unread > 0) "$unread new" else "$total") + if (open) "" else " (collapsed)",
@@ -493,12 +444,10 @@ private fun SectionHeader(title: String, unread: Int, total: Int, open: Boolean,
 }
 
 @Composable
-private fun Avatar(text: String, address: String, size: Int, modifier: Modifier = Modifier) {
-    val (background, foreground) = avatarColor(address, LocalDark.current)
-    Box(modifier.size(size.dp).clip(CircleShape).background(background), contentAlignment = Alignment.Center) {
-        Text(text, color = foreground, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+private fun Avatar(text: String, address: String, modifier: Modifier = Modifier) =
+    Box(modifier.size(44.dp).background(avatarColor(address)), contentAlignment = Alignment.Center) {
+        Text(text, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
-}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -519,29 +468,25 @@ private fun MailRow(
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         Modifier.fillMaxWidth()
-            .background(if (picked) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .background(if (picked) markColor() else Color.Transparent)
             // Das Halten übernimmt dragSelect an der Liste, hier steht es nur für die Vorlesefunktion.
             .clickable(onClick = onClick)
             .semantics { onLongClick("Select") { onPick(); true } }
-            .padding(horizontal = 16.dp, vertical = if (compact) 8.dp else 12.dp),
+            .padding(horizontal = 16.dp, vertical = if (compact) 9.dp else 14.dp),
     ) {
-        val circle = Modifier.clip(CircleShape).clickable(onClickLabel = "Select", onClick = onPick)
+        val circle = Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClickLabel = "Select", onClick = onPick)
         if (picked) {
-            Box(circle.size(40.dp).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.onPrimary)
+            Box(circle.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.check), contentDescription = "Selected", tint = MaterialTheme.colorScheme.onPrimaryContainer)
             }
         } else {
-            Avatar(initials(mail.person), mail.personAddress, 40, circle)
+            Avatar(initials(mail.person), mail.personAddress, circle)
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!mail.read) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(unreadBlue).semantics { contentDescription = "Unread" })
-                    Spacer(Modifier.width(6.dp))
-                }
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Text(mail.person, Modifier.weight(1f, fill = false), fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(mail.person, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, fontWeight = if (mail.read) FontWeight.Medium else FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (count > 1) {
                         Text(
                             "$count",
@@ -554,6 +499,10 @@ private fun MailRow(
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(shortDate(mail.dateMillis), style = MaterialTheme.typography.labelMedium, color = muted)
+                if (!mail.read) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).semantics { contentDescription = "Unread" })
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -566,8 +515,10 @@ private fun MailRow(
                 }
                 if (accountName != null) {
                     Spacer(Modifier.width(8.dp))
+                    Box(Modifier.size(8.dp).background(accountColor(mail.accountId), RoundedCornerShape(3.dp)))
+                    Spacer(Modifier.width(5.dp))
                     Text(
-                        accountName, Modifier.widthIn(max = 120.dp), color = avatarColorText(mail.accountId), maxLines = 1,
+                        accountName, Modifier.widthIn(max = 120.dp), color = muted, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
                     )
                 }
@@ -575,7 +526,7 @@ private fun MailRow(
             if (!preview?.text.isNullOrEmpty()) {
                 Text(
                     preview?.text.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall, color = muted,
+                    style = MaterialTheme.typography.bodyMedium, color = muted,
                 )
             }
             preview?.files?.firstOrNull()?.let { file ->
@@ -594,12 +545,4 @@ private fun MailRow(
             }
         }
     }
-}
-
-/** Schriftfarbe eines Kontos, lesbar auf dem Hintergrund der Liste. */
-@Composable
-private fun avatarColorText(id: String): Color {
-    val dark = LocalDark.current
-    // Die kräftige Farbe des Paares auf Hell, die blasse auf Dunkel.
-    return avatarColor(id, dark).second
 }

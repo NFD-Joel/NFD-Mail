@@ -79,6 +79,11 @@ class AccountStore(context: Context) : AccountData {
         get() = prefs.getBoolean("black", false)
         set(value) = prefs.edit().putBoolean("black", value).apply()
 
+    /** Farbige Quadrate bei Absendern. */
+    var accents: Boolean
+        get() = prefs.getBoolean("accents", true)
+        set(value) = prefs.edit().putBoolean("accents", value).apply()
+
     var compact: Boolean
         get() = prefs.getBoolean("compact", false)
         set(value) = prefs.edit().putBoolean("compact", value).apply()

@@ -12,7 +12,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -22,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import com.xaytag.mail.AppTheme
 import com.xaytag.mail.core.Category
 import com.xaytag.mail.core.ThemeMode
 import com.xaytag.mail.data.UnreadWidget
@@ -80,10 +80,11 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
-            val colors = appColors(dark, look.black)
             DisposableEffect(dark) {
                 val bars = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark }
                 enableEdgeToEdge(bars, bars)
+                // Sonst legt Android einen Streifen hinter die drei Knöpfe.
+                window.isNavigationBarContrastEnforced = false
                 onDispose {}
             }
             // Hier oben gemerkt, damit die Liste nach dem Lesen einer Mail an derselben Stelle steht.
@@ -96,7 +97,7 @@ class MainActivity : ComponentActivity() {
                 if (!isPhoneSecure(this)) viewModel.tell("Set up a screen lock in the phone settings first")
                 else confirmOwner(this, title) { if (it) onOk() }
             }
-            CompositionLocalProvider(LocalDark provides dark, LocalConfirmOwner provides confirm) { MaterialTheme(colorScheme = colors) {
+            CompositionLocalProvider(LocalDark provides dark, LocalColored provides look.accents, LocalConfirmOwner provides confirm) { AppTheme(dark, look.black) {
                 val snackbar = remember { SnackbarHostState() }
                 LaunchedEffect(state.notice) {
                     state.notice?.let { notice ->

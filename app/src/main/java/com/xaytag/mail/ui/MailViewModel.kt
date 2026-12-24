@@ -104,7 +104,7 @@ data class Erase(
 
 data class Look(
     val theme: ThemeMode = ThemeMode.SYSTEM, val black: Boolean = false, val compact: Boolean = false,
-    val conversations: Boolean = true,
+    val conversations: Boolean = true, val accents: Boolean = true,
 )
 
 /** [recall]: Entwurf, dessen Versand sich noch [recallMs] lang zurückholen lässt. */
@@ -270,7 +270,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             topics = store.topics,
             lockOn = store.lock,
             widgetDetails = store.widgetDetails,
-            look = Look(store.theme, store.black, store.compact, store.conversations),
+            look = Look(store.theme, store.black, store.compact, store.conversations, store.accents),
             sort = store.sortMode(UNIFIED),
             screen = if (accounts.isEmpty()) Screen.AddAccount else Screen.Inbox,
         )
@@ -781,6 +781,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         store.black = look.black
         store.compact = look.compact
         store.conversations = look.conversations
+        store.accents = look.accents
         _state.update { it.copy(look = look) }
     }
 

@@ -28,14 +28,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -65,6 +57,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -98,7 +92,7 @@ import java.util.Locale
 
 @Composable
 fun BackButton(onClick: () -> Unit) {
-    IconButton(onClick = onClick) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+    IconButton(onClick = onClick) { Icon(painterResource(R.drawable.back), contentDescription = "Back") }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -120,17 +114,17 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
     }
     Scaffold(
         bottomBar = {
-            Surface(tonalElevation = 3.dp) {
-                Row(Modifier.fillMaxWidth().navigationBarsPadding(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    val ready = body != null && !state.busy
-                    if (mail.box == MailBox.DRAFTS) {
-                        TextButton({ body?.let { viewModel.continueWriting(mail, it) } }, enabled = ready) { Text("Continue writing") }
-                    } else {
-                        TextButton({ body?.let { viewModel.reply(mail, it, all = false) } }, enabled = ready) { Text("Reply") }
-                        TextButton({ body?.let { viewModel.reply(mail, it, all = true) } }, enabled = ready) { Text("Reply all") }
-                        TextButton({ body?.let { viewModel.forward(mail, it) } }, enabled = ready) { Text("Forward") }
-                    }
+            Actions {
+                val ready = body != null && !state.busy
+                val inTrash = mail.box == MailBox.TRASH
+                if (mail.box == MailBox.DRAFTS) Action(R.drawable.edit, "Continue writing", enabled = ready) { body?.let { viewModel.continueWriting(mail, it) } }
+                else {
+                    Action(R.drawable.reply, "Reply", enabled = ready) { body?.let { viewModel.reply(mail, it, all = false) } }
+                    Action(R.drawable.reply_all, "Reply all", enabled = ready) { body?.let { viewModel.reply(mail, it, all = true) } }
+                    Action(R.drawable.forward, "Forward", enabled = ready) { body?.let { viewModel.forward(mail, it) } }
+                    if (mail.box != MailBox.ARCHIVE) Action(R.drawable.ic_archive, "Archive") { viewModel.move(listOf(mail), MailBox.ARCHIVE) }
                 }
+                Action(R.drawable.trash, if (inTrash) "Erase" else "Delete") { if (inTrash) viewModel.askErase(listOf(mail)) else viewModel.move(listOf(mail), MailBox.TRASH) }
             }
         },
         topBar = {
@@ -139,20 +133,14 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
                 navigationIcon = { BackButton { viewModel.back() } },
                 actions = {
                     IconButton(onClick = { viewModel.markUnread(mail) }) {
-                        Icon(Icons.Filled.Email, contentDescription = "Mark as unread")
-                    }
-                    val inTrash = mail.box == MailBox.TRASH
-                    IconButton(onClick = {
-                        if (inTrash) viewModel.askErase(listOf(mail)) else viewModel.move(listOf(mail), MailBox.TRASH)
-                    }) {
-                        Icon(Icons.Filled.Delete, contentDescription = if (inTrash) "Delete forever" else "Move to Trash")
+                        Icon(painterResource(R.drawable.ic_unread), contentDescription = "Mark as unread")
                     }
                     Box {
                         IconButton(onClick = { moveMenu = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "Move to")
+                            Icon(painterResource(R.drawable.more), contentDescription = "Move to")
                         }
                         DropdownMenu(expanded = moveMenu, onDismissRequest = { moveMenu = false }) {
-                            listOf(MailBox.INBOX, MailBox.ARCHIVE, MailBox.SPAM, MailBox.TRASH)
+                            listOf(MailBox.INBOX, MailBox.ARCHIVE, MailBox.SPAM)
                                 .filter { it != mail.box }
                                 .forEach { target ->
                                     DropdownMenuItem(text = { Text("Move to ${target.label}") }, onClick = {
@@ -187,7 +175,7 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
             val conversation = remember(state.lists, state.found, state.kept, mail.key) { state.conversation(mail) }
             if (conversation.size > 1) ConversationBar(mail, conversation, state, viewModel)
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text(mail.subject.ifBlank { "(No subject)" }, style = MaterialTheme.typography.titleLarge)
+                Text(mail.subject.ifBlank { "(No subject)" }, Modifier.padding(bottom = 6.dp), style = MaterialTheme.typography.headlineSmall)
                 Text("${mail.fromName} <${mail.fromAddress}>".trim(), style = MaterialTheme.typography.bodyMedium)
                 Text(
                     "To ${body?.to.orEmpty()}\n" + Instant.ofEpochMilli(mail.dateMillis).atZone(ZoneId.systemDefault())
@@ -332,7 +320,7 @@ private fun ConversationBar(mail: MailHeader, all: List<MailHeader>, state: UiSt
     val position = all.indexOfFirst { it.key == mail.key }
         .let { i -> if (i >= 0) i else all.indexOfFirst { it.messageId == mail.messageId } }.coerceAtLeast(0)
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Surface(tonalElevation = 2.dp) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.fillMaxWidth()) {
             Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -353,7 +341,7 @@ private fun ConversationBar(mail: MailHeader, all: List<MailHeader>, state: UiSt
                                 open = false
                                 if (i != position) viewModel.open(item)
                             }
-                                .background(if (i == position) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                .background(if (i == position) markColor() else Color.Transparent)
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -429,8 +417,9 @@ private fun HtmlView(html: String, loadImages: Boolean, dark: Boolean, modifier:
     val follow by rememberUpdatedState(onLink)
     val background = if (dark) MaterialTheme.colorScheme.background.toArgb() else android.graphics.Color.WHITE
     // Der WebView richtet sich nach dem Thema, mit dem er erzeugt wurde. Beim Umschalten also neu erzeugen.
+    // Ohne Zuschneiden malt der WebView beim ersten Laden über den Kopf der Mail.
     key(dark) { AndroidView(
-        modifier = modifier,
+        modifier = modifier.clipToBounds(),
         factory = { context ->
             val night = Configuration(context.resources.configuration).apply {
                 uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
@@ -502,10 +491,10 @@ fun ComposeScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHo
                 navigationIcon = { BackButton { viewModel.back() } },
                 actions = {
                     IconButton(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !state.busy) {
-                        Icon(Icons.Filled.Add, contentDescription = "Attach files")
+                        Icon(painterResource(R.drawable.attach), contentDescription = "Attach files")
                     }
                     IconButton(onClick = { viewModel.send() }, enabled = !state.busy) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                        Icon(painterResource(R.drawable.send), contentDescription = "Send", tint = MaterialTheme.colorScheme.primary)
                     }
                 },
             )
@@ -543,7 +532,7 @@ fun ComposeScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHo
             draft.files.forEach { file ->
                 FileRow(file.name, file.size, null) {
                     IconButton(onClick = { viewModel.detach(file) }, enabled = !state.busy) {
-                        Icon(Icons.Filled.Close, contentDescription = "Remove attachment")
+                        Icon(painterResource(R.drawable.close), contentDescription = "Remove attachment")
                     }
                 }
             }

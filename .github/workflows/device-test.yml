@@ -1,0 +1,58 @@
+name: Test im Emulator
+# Prüft die App auf einem echten Android. Läuft nur auf Testzweigen, nicht bei jedem Release.
+on:
+  push:
+    branches: ["dev"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: "8.11.1"
+      - name: Hardware-Beschleunigung einschalten
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: gradle assembleDebug assembleDebugAndroidTest
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disable-animations: true
+          script: bash scripts/device-test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
+  # Legt die Bildschirmfotos auf den Zweig "shots", damit man sie direkt auf GitHub ansehen kann.
+  publish:
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: shots
+          path: /tmp/shots
+      - run: |
+          git checkout --orphan shots && git rm -rqf .
+          cp /tmp/shots/* . && git add -A
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "Bildschirmfotos zu $GITHUB_SHA"
+          git push -qf origin shots

@@ -1,7 +1,7 @@
 <resources>
-    <color name="widget_background">#16181D</color>
-    <color name="widget_text">#E6E8EE</color>
-    <color name="widget_muted">#A4A9B4</color>
-    <color name="widget_pill">#0C447C</color>
-    <color name="widget_pill_text">#D6E4FF</color>
+    <color name="widget_background">#1F2022</color>
+    <color name="widget_text">#E8E8EA</color>
+    <color name="widget_muted">#A8A9AD</color>
+    <color name="widget_pill">#3D679F</color>
+    <color name="widget_pill_text">#FFFFFF</color>
 </resources>

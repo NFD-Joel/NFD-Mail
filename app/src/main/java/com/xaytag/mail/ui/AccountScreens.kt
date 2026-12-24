@@ -17,9 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -46,6 +43,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.xaytag.mail.R
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,7 +73,7 @@ fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
                 navigationIcon = { BackButton { viewModel.back() } },
                 actions = {
                     IconButton(onClick = { viewModel.show(Screen.AddAccount) }) {
-                        Icon(Icons.Filled.Add, contentDescription = "Add account")
+                        Icon(painterResource(R.drawable.plus), contentDescription = "Add account")
                     }
                 },
             )
@@ -90,6 +89,11 @@ fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
                 headlineContent = { Text("Pure black") },
                 supportingContent = { Text("For dark mode. Saves some battery on OLED screens.") },
                 trailingContent = { Switch(state.look.black, { viewModel.setLook(state.look.copy(black = it)) }) },
+            )
+            ListItem(
+                headlineContent = { Text("Color accents") },
+                supportingContent = { Text("Small colored squares for senders. Turn off to keep everything grey.") },
+                trailingContent = { Switch(state.look.accents, { viewModel.setLook(state.look.copy(accents = it)) }) },
             )
             ListItem(
                 headlineContent = { Text("Compact list") },
@@ -157,7 +161,7 @@ fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
                     supportingContent = { Text(account.provider.label + if (canEdit) ", tap to change password" else "") },
                     trailingContent = {
                         IconButton(onClick = { removing = account }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Remove account")
+                            Icon(painterResource(R.drawable.trash), contentDescription = "Remove account")
                         }
                     },
                 )
@@ -302,7 +306,7 @@ private fun server(host: String, port: String): Server {
 @Composable
 fun Heading(text: String) = Text(
     text, Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
-    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
+    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
 )
 
 @Composable

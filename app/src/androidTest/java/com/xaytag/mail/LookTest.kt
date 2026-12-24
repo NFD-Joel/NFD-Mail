@@ -1,0 +1,157 @@
+package com.xaytag.mail
+
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import com.xaytag.mail.core.Account
+import com.xaytag.mail.core.Attachment
+import com.xaytag.mail.core.Box
+import com.xaytag.mail.core.Category
+import com.xaytag.mail.core.ListKey
+import com.xaytag.mail.core.MailBody
+import com.xaytag.mail.core.MailHeader
+import com.xaytag.mail.core.Preview
+import com.xaytag.mail.core.Provider
+import com.xaytag.mail.core.ThemeMode
+import com.xaytag.mail.core.TopicSettings
+import com.xaytag.mail.ui.Look
+import com.xaytag.mail.ui.MailViewModel
+import com.xaytag.mail.ui.MainActivity
+import com.xaytag.mail.ui.Screen
+import com.xaytag.mail.ui.UiState
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+import org.junit.runner.RunWith
+
+/** Prüft die Oberfläche mit erfundenen Mails, ohne Konto und ohne Server. */
+@RunWith(AndroidJUnit4::class)
+class LookTest {
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val context = inst.targetContext
+    private val device = UiDevice.getInstance(inst)
+    private val shots = File(context.filesDir, "shots").apply { mkdirs() }
+
+    @get:Rule val onFailure = object : TestWatcher() {
+        override fun failed(e: Throwable?, d: Description) {
+            device.takeScreenshot(File(shots, "FAIL-${d.methodName}.png"))
+        }
+    }
+
+    private fun account(id: String, p: Provider, mail: String) = Account(id, p, "Joel", mail, mail, mail, p.imap, p.smtp)
+    private val accounts = listOf(account("a", Provider.ICLOUD, "joel@icloud.com"), account("b", Provider.GMAIL, "joel@gmail.com"))
+    private val now = System.currentTimeMillis()
+    private fun mail(n: Long, who: String, address: String, subject: String, hours: Int, read: Boolean, account: String = "a") =
+        MailHeader(account, 1, n, who, address, subject, now - hours * 3_600_000L, read, messageId = "<$n@x>")
+    private val mails = listOf(
+        mail(1, "School office", "office@school.example", "Exam dates", 0, false),
+        mail(2, "Parts supplier", "sales@parts.example", "Your order is ready", 1, false, "b"),
+        mail(3, "Workshop", "chef@workshop.example", "Holiday hours", 26, true),
+        mail(4, "GitHub", "noreply@github.example", "NFD-Notes: build passed", 27, true, "b"),
+        mail(5, "Maria Klein", "maria@example.org", "Shall we meet on the 26th?", 60, true),
+        mail(6, "Bank", "info@bank.example", "Your statement", 90, true),
+    )
+    private val texts = listOf("The dates for January are attached.", "Bearing 6204 can be picked up.", "We are closed until January 4.", "All checks were successful.", "I would be free in the afternoon.", "It is ready to view.")
+
+    private fun state(look: Look = Look(), screen: Screen = Screen.Inbox, body: MailBody? = null) = UiState(
+        accounts = accounts, screen = screen, body = body, look = look, topics = TopicSettings(on = false),
+        lists = accounts.flatMap { a ->
+            val own = mails.filter { it.accountId == a.id }
+            listOf(ListKey(a.id, Category.INBOX) to own, ListKey(a.id, Category.UNREAD) to own.filter { !it.read })
+        }.toMap(),
+        previews = mails.mapIndexed { i, m -> m.key to Preview(texts[i], if (i == 0) listOf(Attachment(0, "dates.pdf", "application/pdf", 120_000)) else emptyList()) }.toMap(),
+    )
+
+    private lateinit var model: MailViewModel
+
+    @Suppress("UNCHECKED_CAST")
+    private fun set(s: UiState) {
+        val field = MailViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }
+        inst.runOnMainSync { (field.get(model) as MutableStateFlow<UiState>).value = s }
+        device.waitForIdle()
+    }
+
+    private fun run(work: () -> Unit) = ActivityScenario.launch(MainActivity::class.java).use { s ->
+        s.onActivity { model = ViewModelProvider(it)[MailViewModel::class.java] }
+        Thread.sleep(1500)
+        work()
+    }
+
+    private fun shot(name: String) {
+        device.waitForIdle()
+        Thread.sleep(900)
+        device.takeScreenshot(File(shots, "$name.png"))
+    }
+
+    private fun obj(text: String) = device.wait(Until.findObject(By.text(text)), 5000) ?: device.wait(Until.findObject(By.desc(text).pkg(context.packageName)), 3000) ?: throw AssertionError("'$text' nicht da")
+    private fun tap(text: String) {
+        obj(text).click()
+        device.waitForIdle()
+    }
+
+    @Test fun inbox() = run {
+        for ((name, look) in listOf("light" to Look(ThemeMode.LIGHT), "dark" to Look(ThemeMode.DARK), "plain" to Look(ThemeMode.LIGHT, accents = false), "black" to Look(ThemeMode.DARK, black = true))) {
+            set(state(look))
+            obj("School office")
+            shot("01-inbox-$name")
+        }
+        set(state(Look(ThemeMode.LIGHT)))
+        // Auswählen durch Halten und Ziehen, Aktionen direkt sichtbar
+        val a = obj("School office").visibleCenter
+        val b = obj("Parts supplier").visibleCenter
+        device.drag(a.x, a.y, b.x, b.y, 40)
+        obj("2 selected")
+        listOf("Read", "Archive", "Move", "Delete").forEach { obj(it) }
+        assertEquals("Liste ist beim Auswählen verrutscht", a, obj("School office").visibleCenter)
+        shot("02-selected")
+        tap("Cancel selection")
+        tap("Folders and accounts")
+        obj("Drafts"); obj("All accounts")
+        shot("03-drawer")
+        tap("joel@gmail.com")
+        obj("Parts supplier")
+        assertTrue(device.wait(Until.gone(By.text("School office")), 5000))
+        shot("04-account")
+        tap("Search mail")
+        device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5000).text = "order"
+        obj("Your order is ready")
+        assertTrue(device.wait(Until.gone(By.text("NFD-Notes: build passed")), 5000))
+        shot("05-search")
+        tap("Close search")
+        obj("Inbox")
+        obj("Write")
+    }
+
+    @Test fun reading() = run {
+        val body = MailBody(
+            "<p>Hello Joel,</p><p>the dates for January are attached. Please check them and tell us until Friday if something doesn't fit.</p><p>Kind regards<br>School office</p>", null,
+            listOf(Attachment(0, "dates.pdf", "application/pdf", 120_000)), "joel@icloud.com", "", "", listOf("joel@icloud.com"), emptyList(), "office@school.example", "<1@x>", null, null,
+        )
+        for ((name, mode) in listOf("dark" to ThemeMode.DARK, "light" to ThemeMode.LIGHT, "dark2" to ThemeMode.DARK)) {
+            set(state(Look(mode), Screen.Read(mails[0]), body))
+            obj("Reply"); obj("Forward"); obj("Delete"); obj("Archive")
+            shot("10-read-$name")
+        }
+        tap("Reply")
+        obj("New mail")
+        shot("11-compose")
+        device.pressBack()
+        assertNotNull(model)
+        set(state(Look(ThemeMode.LIGHT), Screen.Accounts))
+        obj("Color accents")
+        shot("12-settings")
+        assertFalse(model.state.value.locked)
+        assertEquals(Box.INBOX, model.state.value.category.box)
+    }
+}
