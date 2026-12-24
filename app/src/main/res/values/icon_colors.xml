@@ -1,0 +1,19 @@
+<!-- Farben der App-Icons. Dieselben stehen in ui/AppIcon.kt. -->
+<resources>
+    <color name="icon_blue">#3D679F</color>
+    <color name="icon_teal">#33807C</color>
+    <color name="icon_green">#517D44</color>
+    <color name="icon_yellow">#AC8016</color>
+    <color name="icon_orange">#BD6A2D</color>
+    <color name="icon_red">#B4544E</color>
+    <color name="icon_violet">#6F59A3</color>
+    <color name="icon_graphite">#3A3B3F</color>
+    <color name="icon_soft_blue">#D5E1F0</color>
+    <color name="icon_soft_teal">#CFE7E4</color>
+    <color name="icon_soft_green">#DAE9D1</color>
+    <color name="icon_soft_yellow">#F7E9B5</color>
+    <color name="icon_soft_orange">#F8DDC4</color>
+    <color name="icon_soft_red">#F4D7D4</color>
+    <color name="icon_soft_violet">#E3DCF1</color>
+    <color name="icon_soft_grey">#E0E0E3</color>
+</resources>

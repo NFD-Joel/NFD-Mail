@@ -27,7 +27,7 @@ import com.xaytag.mail.core.ThemeMode
 import com.xaytag.mail.data.UnreadWidget
 import kotlinx.coroutines.withTimeoutOrNull
 
-class MainActivity : ComponentActivity() {
+class AppActivity : ComponentActivity() {
     private val viewModel: MailViewModel by viewModels()
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 

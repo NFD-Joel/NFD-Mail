@@ -4,6 +4,7 @@ Mail-Client für Android/GrapheneOS (ab Android 10). Keine Google-Dienste, kein 
 
 **Stand:** 0.12, frühe Testversion.
 
+- App-Icon in 16 Farben, wählbar in den Einstellungen
 - Gemeinsamer Posteingang und ein eigener pro Konto
 - Sortierung nach Datum, Ungelesen, Absender oder Konto
 - iCloud, Gmail, Outlook/Hotmail und jedes andere IMAP-Konto

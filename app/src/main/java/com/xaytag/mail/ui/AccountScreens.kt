@@ -114,6 +114,9 @@ fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
                     Text(if (state.topics.on) "On, ${state.topics.shown.size} shown" else "Off")
                 },
             )
+            val icon = rememberAppIcon("com.xaytag.mail.ui.MainActivity", "com.xaytag.mail.Icon")
+            var now by remember { mutableStateOf(icon.current) }
+            IconPicker("App icon", R.drawable.ic_fg, icon, now) { now = it }
             Heading("Swipe gestures")
             SwipePicker("Swipe right", state.swipeRight) { viewModel.setSwipes(it, state.swipeLeft) }
             SwipePicker("Swipe left", state.swipeLeft) { viewModel.setSwipes(state.swipeRight, it) }

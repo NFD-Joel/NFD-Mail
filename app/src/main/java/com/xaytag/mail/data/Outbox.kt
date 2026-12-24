@@ -15,7 +15,7 @@ import com.xaytag.mail.core.Box
 import com.xaytag.mail.core.Draft
 import com.xaytag.mail.core.DraftFile
 import com.xaytag.mail.core.withSignature
-import com.xaytag.mail.ui.MainActivity
+import com.xaytag.mail.ui.AppActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -146,7 +146,7 @@ class Outbox(private val app: App) {
 
         fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
             context, 0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            Intent(context, AppActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
     }

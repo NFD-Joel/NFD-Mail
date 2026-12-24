@@ -1,7 +1,11 @@
-<!-- Nur weiße Linien auf Blau, keine weiße Fläche. Gleicher Stil wie NFD Files und NFD Gallery. -->
+<!-- Linien wie in der App, auf einer ruhigen Fläche. Gleicher Stil bei allen NFD-Apps. Der Rand wird abgeschnitten. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round"
-        android:strokeLineJoin="round" android:pathData="M39,38h30a8,8 0 0 1 8,8v16a8,8 0 0 1 -8,8h-30a8,8 0 0 1 -8,-8v-16a8,8 0 0 1 8,-8zM40,48L50.5,55.7Q54,58.2 57.5,55.7L68,48" />
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.9" android:scaleY="0.9">
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="4.8" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M39,38h30a8,8 0 0 1 8,8v16a8,8 0 0 1 -8,8h-30a8,8 0 0 1 -8,-8v-16a8,8 0 0 1 8,-8z" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="4.8" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M40.5,49L50.6,56.1Q54,58.5 57.4,56.1L67.5,49" />
+    </group>
 </vector>

@@ -22,7 +22,7 @@ import com.xaytag.mail.core.ListKey
 import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.mailsFor
 import com.xaytag.mail.core.shortDate
-import com.xaytag.mail.ui.MainActivity
+import com.xaytag.mail.ui.AppActivity
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -134,7 +134,7 @@ class UnreadWidget : AppWidgetProvider() {
                     views.setViewVisibility(preview, if (text.isEmpty()) View.GONE else View.VISIBLE)
                 }
             }
-            val open = Intent(context, MainActivity::class.java).setAction(OPEN_UNREAD)
+            val open = Intent(context, AppActivity::class.java).setAction(OPEN_UNREAD)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             views.setOnClickPendingIntent(
                 android.R.id.background,

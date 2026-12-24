@@ -20,7 +20,7 @@ import com.xaytag.mail.core.ThemeMode
 import com.xaytag.mail.core.TopicSettings
 import com.xaytag.mail.ui.Look
 import com.xaytag.mail.ui.MailViewModel
-import com.xaytag.mail.ui.MainActivity
+import com.xaytag.mail.ui.AppActivity
 import com.xaytag.mail.ui.Screen
 import com.xaytag.mail.ui.UiState
 import java.io.File
@@ -82,7 +82,7 @@ class LookTest {
         device.waitForIdle()
     }
 
-    private fun run(work: () -> Unit) = ActivityScenario.launch(MainActivity::class.java).use { s ->
+    private fun run(work: () -> Unit) = ActivityScenario.launch(AppActivity::class.java).use { s ->
         s.onActivity { model = ViewModelProvider(it)[MailViewModel::class.java] }
         Thread.sleep(1500)
         work()
@@ -151,6 +151,20 @@ class LookTest {
         set(state(Look(ThemeMode.LIGHT), Screen.Accounts))
         obj("Color accents")
         shot("12-settings")
+        androidx.test.uiautomator.UiScrollable(androidx.test.uiautomator.UiSelector().scrollable(true)).scrollIntoView(androidx.test.uiautomator.UiSelector().text("Swipe gestures"))
+        tap("App icon")
+        obj("Soft grey")
+        shot("13-icon")
+        fun launchers() = context.packageManager.queryIntentActivities(android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER).setPackage(context.packageName), 0).map { it.activityInfo.name.substringAfterLast('.') }
+        assertEquals(listOf("MainActivity"), launchers())
+        val icon = com.xaytag.mail.ui.AppIcon(context, "com.xaytag.mail.ui.MainActivity", "com.xaytag.mail.Icon")
+        try {
+            icon.choose(com.xaytag.mail.ui.ICON_COLORS.last())
+            assertEquals(listOf("IconSoftGrey"), launchers())
+        } finally {
+            icon.choose(com.xaytag.mail.ui.ICON_COLORS[0])
+        }
+        assertEquals(listOf("MainActivity"), launchers())
         assertFalse(model.state.value.locked)
         assertEquals(Box.INBOX, model.state.value.category.box)
     }
