@@ -4,7 +4,6 @@ import androidx.compose.animation.core.animate
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -68,12 +67,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -144,7 +142,14 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
                 onRefresh = { viewModel.refresh() },
                 modifier = Modifier.fillMaxSize(),
             ) {
-                LazyColumn(Modifier.fillMaxSize(), memory.list, PaddingValues(bottom = 24.dp)) {
+                // Halten und ziehen wählt mehrere aus, aber nur, was gerade aufgeklappt zu sehen ist.
+                val order = remember(sections, memory.collapsed) {
+                    sections.filter { it.id !in memory.collapsed }.flatMap { section -> section.mails.map { it.key } }
+                }
+                LazyColumn(
+                    Modifier.fillMaxSize().dragSelect(memory.list, order, state.picked, { memory.list.keyAt(it) as? String }) { viewModel.setPicked(it) },
+                    memory.list, PaddingValues(bottom = 24.dp),
+                ) {
                     item(key = "title") {
                         Column {
                             TitleRow(state, viewModel)
@@ -511,18 +516,13 @@ private fun MailRow(
     onFile: (Attachment) -> Unit,
 ) {
     val weight = if (mail.read) FontWeight.Normal else FontWeight.SemiBold
-    val haptic = LocalHapticFeedback.current
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         Modifier.fillMaxWidth()
             .background(if (picked) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-            .combinedClickable(
-                onClick = onClick, onLongClickLabel = "Select",
-                onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onPick()
-                },
-            )
+            // Das Halten übernimmt dragSelect an der Liste, hier steht es nur für die Vorlesefunktion.
+            .clickable(onClick = onClick)
+            .semantics { onLongClick("Select") { onPick(); true } }
             .padding(horizontal = 16.dp, vertical = if (compact) 8.dp else 12.dp),
     ) {
         val circle = Modifier.clip(CircleShape).clickable(onClickLabel = "Select", onClick = onPick)

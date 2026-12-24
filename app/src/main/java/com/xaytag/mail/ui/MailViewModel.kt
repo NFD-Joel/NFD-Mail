@@ -734,6 +734,9 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         s.copy(picked = if (s.picked.containsAll(all)) emptySet() else all)
     }
 
+    /** Auswahl durch Ziehen über mehrere Mails. */
+    fun setPicked(keys: Set<String>) = _state.update { it.copy(picked = keys) }
+
     fun clearPicked() = _state.update { it.copy(picked = emptySet()) }
 
     /** Zeigt sofort Treffer vom Handy und fragt kurz nach dem letzten Tastendruck die Server. */
