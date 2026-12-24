@@ -37,7 +37,10 @@ class AppActivity : ComponentActivity() {
     }
 
     private fun follow(intent: Intent) {
-        if (intent.action == UnreadWidget.OPEN_UNREAD) viewModel.openUnread()
+        when (intent.action) {
+            UnreadWidget.OPEN_UNREAD -> viewModel.openUnread()
+            UnreadWidget.WRITE -> viewModel.composeFromWidget()
+        }
     }
 
     /** Nach einem Abbruch nicht sofort wieder fragen, sondern auf den Knopf warten. */

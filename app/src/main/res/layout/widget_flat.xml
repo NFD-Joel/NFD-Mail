@@ -6,67 +6,79 @@
     android:background="@drawable/widget_background"
     android:clipToOutline="true"
     android:orientation="vertical"
-    android:paddingHorizontal="16dp"
+    android:paddingHorizontal="12dp"
     android:paddingVertical="9dp">
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:orientation="horizontal"
+        android:paddingHorizontal="6dp">
         <TextView
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
+            android:ellipsize="end"
             android:maxLines="1"
             android:text="Unread"
             android:textColor="@color/widget_text"
+            android:textStyle="bold"
             android:textSize="16sp" />
         <TextView
             android:id="@+id/count"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
             android:background="@drawable/widget_pill"
             android:gravity="center"
-            android:minWidth="28dp"
-            android:paddingHorizontal="10dp"
+            android:minWidth="24dp"
+            android:paddingHorizontal="8dp"
             android:paddingVertical="1dp"
             android:text="2"
             android:textColor="@color/widget_pill_text"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
     <TextView
         android:id="@+id/empty"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="6dp"
+        android:padding="6dp"
         android:text="No unread mail"
         android:textColor="@color/widget_muted"
-        android:textSize="13sp"
+        android:textSize="14sp"
         android:visibility="gone" />
     <LinearLayout
         android:id="@+id/mail1"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:orientation="horizontal">
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="6dp">
+        <TextView
+            android:id="@+id/face1"
+            android:layout_width="10dp"
+            android:layout_height="10dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/widget_teal" />
         <TextView
             android:id="@+id/sender1"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:maxWidth="130dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:maxWidth="130dp"
             android:text="Ana Sosa"
             android:textColor="@color/widget_text"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:textSize="13sp" />
         <TextView
             android:id="@+id/subject1"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
             android:layout_weight="1"
+            android:layout_marginStart="8dp"
             android:ellipsize="end"
             android:maxLines="1"
             android:text="Motor quote"
@@ -78,24 +90,32 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:orientation="horizontal">
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="6dp">
+        <TextView
+            android:id="@+id/face2"
+            android:layout_width="10dp"
+            android:layout_height="10dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/widget_grey" />
         <TextView
             android:id="@+id/sender2"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:maxWidth="130dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:maxWidth="130dp"
             android:text="GitHub"
             android:textColor="@color/widget_text"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:textSize="13sp" />
         <TextView
             android:id="@+id/subject2"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
             android:layout_weight="1"
+            android:layout_marginStart="8dp"
             android:ellipsize="end"
             android:maxLines="1"
             android:text="Build finished"
@@ -107,24 +127,32 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:orientation="horizontal">
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="6dp">
+        <TextView
+            android:id="@+id/face3"
+            android:layout_width="10dp"
+            android:layout_height="10dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/widget_violet" />
         <TextView
             android:id="@+id/sender3"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:maxWidth="130dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:maxWidth="130dp"
             android:text="Maria Klein"
             android:textColor="@color/widget_text"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:textSize="13sp" />
         <TextView
             android:id="@+id/subject3"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
             android:layout_weight="1"
+            android:layout_marginStart="8dp"
             android:ellipsize="end"
             android:maxLines="1"
             android:text="Holiday plans"

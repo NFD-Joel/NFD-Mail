@@ -1,7 +1,16 @@
 <resources>
-    <color name="widget_background">#FFFFFF</color>
+    <color name="widget_background">#F0F0F1</color>
+    <color name="widget_card">#FFFFFF</color>
     <color name="widget_text">#202124</color>
     <color name="widget_muted">#5C5E63</color>
     <color name="widget_pill">#3D679F</color>
     <color name="widget_pill_text">#FFFFFF</color>
+    <color name="widget_dot">#3D679F</color>
+    <color name="widget_teal">#CFE7E4</color>
+    <color name="widget_orange">#F8DDC4</color>
+    <color name="widget_violet">#E3DCF1</color>
+    <color name="widget_green">#DAE9D1</color>
+    <color name="widget_yellow">#F7E9B5</color>
+    <color name="widget_red">#F4D7D4</color>
+    <color name="widget_grey">#E6E6E8</color>
 </resources>

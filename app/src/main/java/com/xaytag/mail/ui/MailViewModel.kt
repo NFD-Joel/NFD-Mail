@@ -781,8 +781,10 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         store.black = look.black
         store.compact = look.compact
         store.conversations = look.conversations
+        val recolor = store.accents != look.accents
         store.accents = look.accents
         _state.update { it.copy(look = look) }
+        if (recolor) viewModelScope.launch { io { UnreadWidget.draw(shared) } }
     }
 
     /** Dieser Ordner hat sich geändert und wird beim nächsten Öffnen neu geladen. */
@@ -804,6 +806,11 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // --- Schreiben ---
+
+    /** Vom Widget aus. Eine angefangene Mail bleibt offen. */
+    fun composeFromWidget() {
+        if (state.value.draft == null) compose()
+    }
 
     fun compose() {
         val s = state.value

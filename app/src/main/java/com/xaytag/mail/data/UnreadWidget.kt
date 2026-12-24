@@ -20,6 +20,8 @@ import com.xaytag.mail.R
 import com.xaytag.mail.core.Category
 import com.xaytag.mail.core.ListKey
 import com.xaytag.mail.core.MailHeader
+import com.xaytag.mail.core.colorIndex
+import com.xaytag.mail.core.initials
 import com.xaytag.mail.core.mailsFor
 import com.xaytag.mail.core.shortDate
 import com.xaytag.mail.ui.AppActivity
@@ -59,6 +61,12 @@ class UnreadWidget : AppWidgetProvider() {
 
     companion object {
         const val OPEN_UNREAD = "com.xaytag.mail.OPEN_UNREAD"
+        const val WRITE = "com.xaytag.mail.WRITE"
+
+        /** Gleiche Reihenfolge wie bei den Absendern in ui/Look.kt. */
+        private val squares = intArrayOf(
+            R.drawable.widget_teal, R.drawable.widget_orange, R.drawable.widget_violet, R.drawable.widget_green, R.drawable.widget_yellow, R.drawable.widget_red, R.drawable.widget_grey,
+        )
         private const val HOURLY = 1
         private const val NOW = 2
 
@@ -94,24 +102,25 @@ class UnreadWidget : AppWidgetProvider() {
                     RemoteViews(mapOf(
                         SizeF(140f, 90f) to views(app, R.layout.widget_flat, total, rows.take(2)),
                         SizeF(140f, 108f) to views(app, R.layout.widget_flat, total, rows),
-                        SizeF(140f, 182f) to views(app, R.layout.widget_small, total, rows),
-                        SizeF(140f, 255f) to views(app, R.layout.widget_large, total, rows),
+                        SizeF(140f, 176f) to views(app, R.layout.widget_small, total, rows.take(2)),
+                        SizeF(140f, 236f) to views(app, R.layout.widget_small, total, rows),
+                        SizeF(140f, 300f) to views(app, R.layout.widget_large, total, rows),
                     ))
                 } else {
                     val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
                     val layout = when {
-                        height < 182 -> R.layout.widget_flat
-                        height < 255 -> R.layout.widget_small
+                        height < 176 -> R.layout.widget_flat
+                        height < 300 -> R.layout.widget_small
                         else -> R.layout.widget_large
                     }
                     // Ganz flach ist nur für zwei Zeilen Platz.
-                    views(app, layout, total, if (height in 1..107) rows.take(2) else rows)
+                    views(app, layout, total, if (height in 1..107 || height in 176..235) rows.take(2) else rows)
                 }
                 manager.updateAppWidget(id, views)
             }
         }
 
-        fun views(context: Context, layout: Int, total: Int, mails: List<Pair<MailHeader, String>>): RemoteViews {
+        fun views(context: Context, layout: Int, total: Int, mails: List<Pair<MailHeader, String>>, colored: Boolean = (context.applicationContext as App).store.accents): RemoteViews {
             val views = RemoteViews(context.packageName, layout)
             views.setTextViewText(R.id.count, if (total > 999) "999+" else "$total")
             views.setContentDescription(R.id.count, "$total unread")
@@ -127,6 +136,9 @@ class UnreadWidget : AppWidgetProvider() {
                 views.setViewVisibility(row, if (item == null) View.GONE else View.VISIBLE)
                 val (mail, text) = item ?: return@forEachIndexed
                 views.setTextViewText(sender, mail.person)
+                val square = if (colored) squares[colorIndex(mail.personAddress, squares.size)] else R.drawable.widget_grey
+                views.setInt(intArrayOf(R.id.face1, R.id.face2, R.id.face3)[i], "setBackgroundResource", square)
+                if (layout != R.layout.widget_flat) views.setTextViewText(intArrayOf(R.id.face1, R.id.face2, R.id.face3)[i], initials(mail.person))
                 if (layout != R.layout.widget_flat) views.setTextViewText(time, shortDate(mail.dateMillis))
                 views.setTextViewText(subject, mail.subject.ifBlank { "(No subject)" })
                 if (layout == R.layout.widget_large) {
@@ -139,6 +151,10 @@ class UnreadWidget : AppWidgetProvider() {
             views.setOnClickPendingIntent(
                 android.R.id.background,
                 PendingIntent.getActivity(context, 1, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT),
+            )
+            if (layout != R.layout.widget_flat) views.setOnClickPendingIntent(
+                R.id.write,
+                PendingIntent.getActivity(context, 2, Intent(open).setAction(WRITE), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT),
             )
             return views
         }
