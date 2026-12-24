@@ -44,6 +44,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    testOptions { unitTests.isIncludeAndroidResources = true }
     lint { checkReleaseBuilds = false }
     packaging {
         resources.excludes += setOf("META-INF/LICENSE.md", "META-INF/NOTICE.md")
@@ -51,6 +52,8 @@ android {
 }
 
 tasks.withType<Test>().configureEach {
+    systemProperty("roborazzi.test.record", "true")
+    maxHeapSize = "3g"
     testLogging {
         showStandardStreams = true
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
@@ -67,6 +70,11 @@ dependencies {
     implementation("com.sun.mail:android-mail:1.6.7")
     implementation("com.sun.mail:android-activation:1.6.7")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.32.2")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.32.2")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.compose.ui:ui-test-manifest")
     // Test-Mailserver. Die Mail-Bibliothek kommt von oben, sonst wäre sie doppelt da.
     testImplementation("com.icegreen:greenmail:1.6.15") {
         exclude(group = "com.sun.mail")
