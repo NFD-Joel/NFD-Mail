@@ -209,6 +209,48 @@ class CoreTest {
         val forward = forwardDraft(mails[0], body(emptyList(), emptyList()), "1 Jan", emptyList()).text
         assertEquals(true, withSignature("Schau mal$forward", "Jo").startsWith("Schau mal\n\nJo\n\n---------- Forwarded"))
     }
+    private fun topic(from: String, subject: String, list: String = "", rules: Map<String, String> = emptyMap()) =
+        topicOf(mail(1, 1, from, true).copy(subject = subject, listInfo = list), TopicSettings(rules = rules))
+    @Test fun topicsInThreeLanguages() {
+        val news = "0 https://x.de/u"
+        listOf("Ihre Rechnung vom Dezember", "Stromrechnung 12/2026", "Your invoice is ready", "Factura electrónica 001", "Recibo de pago")
+            .forEach { assertEquals(it, "bills", topic("noreply@firma.de", it)) }
+        listOf("Your order has shipped", "Deine Bestellung ist unterwegs", "Tu pedido fue entregado", "Ihr Paket kommt heute")
+            .forEach { assertEquals(it, "orders", topic("info@shop.de", it, news)) }
+        listOf("Your verification code", "Neue Anmeldung bei Google", "Código de verificación", "Passwort zurücksetzen")
+            .forEach { assertEquals(it, "accounts", topic("no-reply@accounts.google.com", it)) }
+        assertEquals("newsletters", topic("hello@shop.de", "20% auf alles", news))
+        assertEquals("newsletters", topic("hello@shop.de", "Free shipping this week", news))
+        assertEquals("updates", topic("notifications@github.com", "[NFD-Mail] Run failed", news))
+        assertEquals("updates", topic("noreply@firma.de", "Wartung am Sonntag"))
+        assertEquals("school", topic("ana@fiuna.edu.py", "Examen"))
+        assertEquals("personal", topic("ana@gmail.com", "Dein Paket ist bei mir"))
+        assertEquals("personal", topic("ana@gmail.com", "Berechnung der Wicklung"))
+    }
+    @Test fun ownRulesWin() {
+        val rules = mapOf("@taller.com.py" to "work", "chef@taller.com.py" to "personal", "ana@gmail.com" to customId("Klasse"))
+        assertEquals("work", topic("info@mail.taller.com.py", "Factura", rules = rules))
+        assertEquals("personal", topic("Chef@Taller.com.py", "Factura", rules = rules))
+        assertEquals("own:Klasse", topic("ana@gmail.com", "Hola", rules = rules))
+        val s = TopicSettings(custom = listOf("Klasse"), rules = rules)
+        assertEquals(2, s.without("Klasse").rules.size)
+        assertEquals(null, ruleDomain("ana@gmail.com"))
+        assertEquals("taller.com.py", ruleDomain("x@taller.com.py"))
+        val sections = arrange(listOf(mails[0].copy(subject = "Invoice", listInfo = ""), mails[1].copy(listInfo = "0")), SortMode.TOPIC,
+            emptyList(), today, ZoneOffset.UTC, TopicSettings(hidden = setOf("newsletters")))
+        assertEquals(listOf("Bills", "Other"), sections.map { it.title })
+    }
+    @Test fun unsubscribing() {
+        val info = listInfoOf("<mailto:out@x.de?subject=leave%20me+1>,\r\n <https://x.de/u?a=1>", "List-Unsubscribe=One-Click", null)
+        assertEquals(Unsubscribe(true, "https://x.de/u?a=1", "mailto:out@x.de?subject=leave%20me+1"), unsubscribeOf(info))
+        assertEquals("", listInfoOf(null, null, null))
+        assertEquals(null, unsubscribeOf(listInfoOf(null, null, "<liste.x.de>")))
+        assertEquals(false, unsubscribeOf(listInfoOf("<http://x.de/a>, <mailto:a@x.de>", "List-Unsubscribe=One-Click", null))?.oneClick)
+        val draft = unsubscribeDraft("a", unsubscribeOf(info)!!.mail!!)!!
+        assertEquals(Triple("out@x.de", "leave me+1", false), Triple(draft.to, draft.subject, draft.sign))
+        assertEquals(null, unsubscribeDraft("a", "mailto:a@x.de,b@x.de"))
+        assertEquals("a Bcc: b@x.de", unsubscribeDraft("a", "mailto:a@x.de?subject=a%0D%0ABcc:%20b@x.de")?.subject)
+    }
     @Test fun fileNames() {
         assertEquals("_.._etc_passwd", safeFileName("/../etc/passwd"))
         assertEquals("_etc", safeFileName("../etc"))

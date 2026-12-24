@@ -111,10 +111,12 @@ class InboxMemory {
 fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHostState, memory: InboxMemory) {
     val rows = remember(
         state.lists, state.selected, state.accounts, state.category, state.kept, state.query, state.found,
-        state.look.conversations, if (state.searching) state.previews else null,
+        state.look.conversations, state.topics, state.topic, if (state.searching) state.previews else null,
     ) { state.rows.associateBy { it.head.key } }
-    val sort = if (state.searching) SortMode.DATE else state.sort
-    val sections = remember(rows, sort) { arrange(rows.values.map { it.head }, sort, state.accounts) }
+    val sort = if (state.searching || state.sort == SortMode.TOPIC && !canSortByTopic(state)) SortMode.DATE else state.sort
+    val sections = remember(rows, sort, state.topics) {
+        arrange(rows.values.map { it.head }, sort, state.accounts, topics = state.topics)
+    }
     val picking = state.picked.isNotEmpty()
     val showAccount = state.selected == null && state.accounts.size > 1
 
@@ -143,7 +145,12 @@ fun InboxScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarHost
                 modifier = Modifier.fillMaxSize(),
             ) {
                 LazyColumn(Modifier.fillMaxSize(), memory.list, PaddingValues(bottom = 24.dp)) {
-                    item(key = "title") { TitleRow(state, viewModel) }
+                    item(key = "title") {
+                        Column {
+                            TitleRow(state, viewModel)
+                            TopicChips(state, viewModel)
+                        }
+                    }
                     sections.forEach { section ->
                         val open = section.id !in memory.collapsed
                         item(key = "section:${section.id}") {
@@ -307,6 +314,12 @@ private fun PickBar(state: UiState, viewModel: MailViewModel) {
                     menu = false
                     viewModel.pickAll()
                 })
+                if (canSortByTopic(state)) {
+                    DropdownMenuItem(text = { Text("Change category") }, onClick = {
+                        menu = false
+                        viewModel.askAssign(groups.map { it.head })
+                    })
+                }
                 listOf(MailBox.INBOX, MailBox.SPAM).filter { it != state.category.box }.forEach { target ->
                     DropdownMenuItem(text = { Text("Move to ${target.label}") }, onClick = {
                         menu = false
@@ -365,6 +378,9 @@ private fun BottomBar(state: UiState, viewModel: MailViewModel) = NavigationBar 
     )
 }
 
+/** Kategorien gibt es nur für Empfangenes. */
+private fun canSortByTopic(state: UiState) = state.topics.on && state.category.box == MailBox.INBOX
+
 @Composable
 private fun TitleRow(state: UiState, viewModel: MailViewModel) {
     var menu by remember { mutableStateOf(false) }
@@ -382,10 +398,10 @@ private fun TitleRow(state: UiState, viewModel: MailViewModel) {
             TextButton(onClick = { menu = true }) {
                 Icon(painterResource(R.drawable.ic_sort), null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(state.sort.label)
+                Text((if (state.sort == SortMode.TOPIC && !canSortByTopic(state)) SortMode.DATE else state.sort).label)
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                SortMode.entries.forEach { mode ->
+                SortMode.entries.filter { it != SortMode.TOPIC || canSortByTopic(state) }.forEach { mode ->
                     DropdownMenuItem(
                         text = { Text(mode.label, fontWeight = if (mode == state.sort) FontWeight.Bold else FontWeight.Normal) },
                         onClick = {

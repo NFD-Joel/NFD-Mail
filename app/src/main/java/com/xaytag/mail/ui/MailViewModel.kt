@@ -29,6 +29,11 @@ import com.xaytag.mail.core.startOf
 import com.xaytag.mail.core.withoutCopies
 import com.xaytag.mail.core.Preview
 import com.xaytag.mail.core.ThemeMode
+import com.xaytag.mail.core.Topic
+import com.xaytag.mail.core.TopicSettings
+import com.xaytag.mail.core.topicOf
+import com.xaytag.mail.core.unsubscribeDraft
+import com.xaytag.mail.core.unsubscribeOf
 import com.xaytag.mail.core.matches
 import com.xaytag.mail.core.previewOf
 import com.xaytag.mail.core.ReadChanges
@@ -51,6 +56,7 @@ import com.xaytag.mail.data.MailService
 import com.xaytag.mail.data.MicrosoftAuth
 import com.xaytag.mail.data.Outcome
 import com.xaytag.mail.data.UnreadWidget
+import com.xaytag.mail.data.Unsubscriber
 import com.xaytag.mail.data.explain
 import java.io.File
 import java.time.Instant
@@ -79,6 +85,7 @@ sealed interface Screen {
     data object Inbox : Screen
     data object Accounts : Screen
     data object AddAccount : Screen
+    data object Topics : Screen
     data class Read(val mail: MailHeader) : Screen
     data class Compose(val from: Screen) : Screen
     data class Images(val mail: MailHeader, val images: List<Attachment>, val start: Int, val from: Screen) : Screen
@@ -137,6 +144,11 @@ data class UiState(
     val searchRunning: Boolean = false,
     val searchNote: String? = null,
     val erase: Erase? = null,
+    val topics: TopicSettings = TopicSettings(),
+    /** Gewählte Kategorie, null = alle. */
+    val topic: String? = null,
+    /** Mails, deren Absender gerade zugeordnet werden. */
+    val assign: List<MailHeader> = emptyList(),
     val signatures: Map<String, String> = emptyMap(),
     val undoSeconds: Int = 10,
     val locked: Boolean = false,
@@ -170,10 +182,24 @@ data class UiState(
     }
 
     /** Die Zeilen der Liste. Suchtreffer stehen einzeln, damit klar ist, welche Mail gemeint ist. */
-    val rows: List<MailGroup> by lazy {
+    private val everyRow: List<MailGroup> by lazy {
         if (searching || !look.conversations) visibleMails.distinctBy { it.key }.map { MailGroup(it, listOf(it), 1) }
         else groupMails(visibleMails, threads)
     }
+
+    /** Einsortiert wird nur Empfangenes: Posteingang und Ungelesene. */
+    private val sorting: Boolean get() = topics.on && !searching && category.box == Box.INBOX
+
+    private val byTopic: Map<String, List<MailGroup>> by lazy {
+        if (sorting) everyRow.groupBy { topicOf(it.head, topics) } else emptyMap()
+    }
+
+    val rows: List<MailGroup> get() = if (sorting && topic != null) byTopic[topic].orEmpty() else everyRow
+
+    /** Kategorien mit Inhalt und wie viele Einträge darin ungelesen sind. */
+    val topicCounts: List<Pair<Topic, Int>>
+        get() = if (!sorting) emptyList() else topics.shown.filter { it.id in byTopic || it.id == topic }
+            .map { it to byTopic[it.id].orEmpty().count { row -> !row.head.read } }
 
     fun conversation(mail: MailHeader): List<MailHeader> = threads[mail.key] ?: listOf(mail)
 
@@ -241,6 +267,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             locked = store.lock,
             signatures = accounts.associate { it.id to store.signature(it.id) },
             undoSeconds = store.undoSeconds,
+            topics = store.topics,
             lockOn = store.lock,
             widgetDetails = store.widgetDetails,
             look = Look(store.theme, store.black, store.compact, store.conversations),
@@ -393,7 +420,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun show(category: Category) {
         // Ein Tipp auf die Leiste beendet die Suche.
         if (state.value.query.isNotEmpty()) search("")
-        _state.update { if (it.category == category) it else it.copy(category = category, kept = emptyMap(), picked = emptySet()) }
+        _state.update { if (it.category == category) it else it.copy(category = category, topic = null, kept = emptyMap(), picked = emptySet()) }
         loadStale()
     }
 
@@ -403,7 +430,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 screen = if (it.draft != null) it.screen else Screen.Inbox,
-                selected = null, sort = store.sortMode(UNIFIED), category = Category.UNREAD,
+                selected = null, sort = store.sortMode(UNIFIED), category = Category.UNREAD, topic = null,
                 kept = emptyMap(), picked = emptySet(), query = "", found = emptyList(), searchNote = null,
             )
         }
@@ -418,6 +445,50 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun sortBy(mode: SortMode) {
         store.setSortMode(state.value.selected ?: UNIFIED, mode)
         _state.update { it.copy(sort = mode) }
+    }
+
+    // --- Kategorien der App ---
+
+    fun filter(topic: String?) = _state.update { it.copy(topic = topic, picked = emptySet()) }
+
+    fun setTopics(topics: TopicSettings) {
+        store.topics = topics
+        _state.update { s ->
+            s.copy(topics = topics, topic = s.topic?.takeIf { id -> topics.on && topics.shown.any { it.id == id } })
+        }
+    }
+
+    fun askAssign(mails: List<MailHeader>) = _state.update { it.copy(assign = mails) }
+
+    fun cancelAssign() = _state.update { it.copy(assign = emptyList()) }
+
+    /** [keys]: Adressen oder "@domain". Ohne [topic] entscheidet wieder die App. */
+    fun assign(keys: List<String>, senders: List<String>, topic: String?) {
+        val s = state.value
+        // Ältere Zuordnungen einzelner Adressen gingen sonst einer neuen für die ganze Domain vor.
+        val rules = s.topics.rules - senders.toSet() - keys.toSet() + if (topic == null) emptyMap() else keys.associateWith { topic }
+        setTopics(s.topics.copy(rules = rules))
+        val name = s.topics.all.firstOrNull { it.id == topic }?.name
+        _state.update {
+            it.copy(assign = emptyList(), picked = emptySet(), notice = Notice(if (name == null) "Sorted automatically again" else "Now in $name"))
+        }
+    }
+
+    // --- Mailinglisten ---
+
+    /** Meldet per Klick oder Mail ab. Links ohne diese Möglichkeit öffnet die Oberfläche selbst. */
+    fun unsubscribe(mail: MailHeader) {
+        val way = unsubscribeOf(mail.listInfo) ?: return
+        val account = account(mail.accountId) ?: return
+        val link = way.web
+        if (way.oneClick && link != null) busy {
+            io { Unsubscriber.oneClick(link) }
+            _state.update { it.copy(notice = Notice("Unsubscribed from ${mail.person}")) }
+        } else {
+            val draft = way.mail?.let { unsubscribeDraft(account.id, it) }
+            if (draft == null) tell("This sender offers no working way to unsubscribe")
+            else outbox.submit(account, draft.copy(id = UUID.randomUUID().toString()), send = true, remember = false)
+        }
     }
 
     fun setSwipes(right: SwipeAction, left: SwipeAction) {
@@ -1059,11 +1130,13 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                     else -> it.copy(screen = s.from, draft = null)
                 }
                 is Screen.Images -> it.copy(screen = s.from)
+                Screen.Topics -> it.copy(screen = Screen.Accounts)
                 Screen.AddAccount -> it.copy(screen = if (it.accounts.isEmpty()) Screen.AddAccount else Screen.Accounts)
                 // Im Posteingang führt "Zurück" erst zur normalen Ansicht.
                 Screen.Inbox -> when {
                     it.picked.isNotEmpty() -> it.copy(picked = emptySet())
                     it.query.isNotEmpty() -> it.copy(query = "", found = emptyList(), searchRunning = false, searchNote = null)
+                    it.topic != null -> it.copy(topic = null)
                     else -> it.copy(category = Category.INBOX, kept = emptyMap())
                 }
                 else -> it.copy(screen = Screen.Inbox, body = null)

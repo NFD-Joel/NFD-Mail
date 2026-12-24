@@ -87,7 +87,7 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             // Hier oben gemerkt, damit die Liste nach dem Lesen einer Mail an derselben Stelle steht.
-            val memory = remember(state.category, state.selected, state.sort) { InboxMemory() }
+            val memory = remember(state.category, state.selected, state.sort, state.topic) { InboxMemory() }
             LaunchedEffect(state.lockOn) {
                 // Blendet den Inhalt in der App-Übersicht aus, Screenshots bleiben möglich.
                 if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!state.lockOn)
@@ -126,19 +126,21 @@ class MainActivity : ComponentActivity() {
                         askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 }
-                val atRoot = (state.screen == Screen.Inbox && state.category == Category.INBOX && state.picked.isEmpty() && state.query.isEmpty()) ||
+                val atRoot = (state.screen == Screen.Inbox && state.category == Category.INBOX && state.picked.isEmpty() && state.query.isEmpty() && state.topic == null) ||
                     (state.screen == Screen.AddAccount && state.accounts.isEmpty())
                 BackHandler(enabled = !atRoot) { viewModel.back() }
 
                 when (val screen = state.screen) {
                     Screen.Inbox -> InboxScreen(state, viewModel, snackbar, memory)
                     Screen.Accounts -> SettingsScreen(state, viewModel, snackbar)
+                    Screen.Topics -> TopicsScreen(state, viewModel, snackbar)
                     Screen.AddAccount -> AddAccountScreen(state, viewModel, snackbar)
                     is Screen.Read -> ReadScreen(screen.mail, state, viewModel, snackbar)
                     is Screen.Images -> ImageScreen(screen, viewModel, snackbar)
                     is Screen.Compose -> ComposeScreen(state, viewModel, snackbar)
                 }
                 state.erase?.takeIf { !state.locked }?.let { EraseDialog(it, viewModel) }
+                if (state.assign.isNotEmpty() && !state.locked) AssignDialog(state.assign, state, viewModel)
                 if (state.locked) {
                     LockScreen { unlock() }
                     BackHandler { moveTaskToBack(true) }

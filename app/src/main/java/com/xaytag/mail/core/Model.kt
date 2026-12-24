@@ -99,6 +99,8 @@ data class MailHeader(
     /** null: noch nicht geladen, etwa aus dem Speicher einer älteren Version. Leer: die Mail hat keine. */
     val messageId: String? = null,
     val references: List<String> = emptyList(),
+    /** Angaben einer Mailingliste, siehe [listInfoOf]. null: noch nicht geladen. */
+    val listInfo: String? = null,
 ) {
     val key: String get() = "$accountId/${box.name}/$uidValidity/$uid"
 

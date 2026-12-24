@@ -9,6 +9,7 @@ enum class SortMode(val label: String) {
     UNREAD("Unread first"),
     SENDER("By sender"),
     ACCOUNT("By account"),
+    TOPIC("By category"),
 }
 
 data class Section(val id: String, val title: String, val mails: List<MailHeader>) {
@@ -22,6 +23,7 @@ fun arrange(
     accounts: List<Account>,
     today: LocalDate = LocalDate.now(),
     zone: ZoneId = ZoneId.systemDefault(),
+    topics: TopicSettings = TopicSettings(),
 ): List<Section> {
     val sorted = mails.sortedByDescending { it.dateMillis }
     return when (mode) {
@@ -45,6 +47,13 @@ fun arrange(
             sorted.filter { it.accountId == account.id }
                 .takeIf { it.isNotEmpty() }
                 ?.let { Section("a:${account.id}", account.email, it) }
+        }
+
+        SortMode.TOPIC -> {
+            val groups = sorted.groupBy { topicOf(it, topics) }
+            val shown = topics.shown.mapNotNull { topic -> groups[topic.id]?.let { Section("t:${topic.id}", topic.name, it) } }
+            val rest = sorted.filter { mail -> shown.none { mail in it.mails } }
+            shown + listOf(Section("t:", "Other", rest)).filter { it.mails.isNotEmpty() }
         }
     }
 }

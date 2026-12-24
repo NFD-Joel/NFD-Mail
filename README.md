@@ -2,13 +2,15 @@
 
 Mail-Client für Android/GrapheneOS (ab Android 10). Keine Google-Dienste, kein Tracking, kein eigener Server.
 
-**Stand:** 0.10, frühe Testversion.
+**Stand:** 0.11, frühe Testversion.
 
 - Gemeinsamer Posteingang und ein eigener pro Konto
 - Sortierung nach Datum, Ungelesen, Absender oder Konto
 - iCloud, Gmail, Outlook/Hotmail und jedes andere IMAP-Konto
 - Ordner pro Konto: Inbox, Unread, Sent, Drafts, Archive, Spam, Trash
 - Anhänge öffnen, speichern und mitschicken, Antworten, Allen antworten, Weiterleiten, Bcc
+- Automatische und eigene Kategorien, abschaltbar und nur in der App
+- Newsletter abbestellen
 - Signatur pro Konto, Adressvorschläge ohne Zugriff auf Kontakte, Senden rückgängig machen
 - App-Sperre mit Fingerabdruck, Link-Prüfung vor dem Öffnen
 - Suche auf dem Server, auch im Text der Mails

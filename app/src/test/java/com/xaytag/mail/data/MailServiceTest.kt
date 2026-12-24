@@ -254,6 +254,17 @@ class MailServiceTest {
         assertEquals(0, service.contents(account, Box.SPAM).count)
     }
 
+    @Test fun readsMailingListHeaders() {
+        val user = server.setUser("me@x.de", "me", "pw")
+        val news = MailFormat.build(Session.getInstance(Properties()), account, Draft("a", to = "me@x.de", subject = "News", text = "x"), true)
+        news.setHeader("List-Unsubscribe", "<https://x.de/u>")
+        news.setHeader("List-Unsubscribe-Post", "List-Unsubscribe=One-Click")
+        user.deliver(news)
+        val all = service().headers(account, Category.INBOX, 50, emptyList(), Lane.LISTS)
+        assertEquals("1 https://x.de/u", all.single { it.subject == "News" }.listInfo)
+        assertEquals("", all.single { it.subject == "Foto" }.listInfo)
+    }
+
     @Test fun savesDraft() {
         val service = service()
         service.saveDraft(account, draft().copy(to = "eva@", files = emptyList()))

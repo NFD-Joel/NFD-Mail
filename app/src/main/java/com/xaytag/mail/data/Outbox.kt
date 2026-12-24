@@ -55,7 +55,7 @@ class Outbox(private val app: App) {
     }
 
     /** [holdMs]: so lange wartet der Versand, damit man ihn mit [recall] noch stoppen kann. */
-    fun submit(account: Account, draft: Draft, send: Boolean, holdMs: Long = 0) {
+    fun submit(account: Account, draft: Draft, send: Boolean, holdMs: Long = 0, remember: Boolean = true) {
         val attempt = Any()
         if (holdMs > 0) synchronized(held) { held[draft.id] = attempt }
         var claimed = holdMs <= 0
@@ -82,7 +82,7 @@ class Outbox(private val app: App) {
                     delivered = true
                     // Ab hier ist sie raus. Die Sicherung muss sofort weg, sonst würde sie nach einem Absturz doppelt gesendet.
                     app.files.forgetDraft(current)
-                    runCatching { app.store.rememberRecipients(MailFormat.recipients(current)) }
+                    if (remember) runCatching { app.store.rememberRecipients(MailFormat.recipients(current)) }
                     storeCopy?.let { copy ->
                         runCatching { copy() }.onFailure { message = "Sent, but not saved to the Sent folder: ${explain(it)}" }
                     }

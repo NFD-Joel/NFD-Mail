@@ -82,7 +82,9 @@ import com.xaytag.mail.R
 import com.xaytag.mail.core.Box as MailBox
 import com.xaytag.mail.core.Contact
 import com.xaytag.mail.core.LinkInfo
+import com.xaytag.mail.core.Unsubscribe
 import com.xaytag.mail.core.complete
+import com.xaytag.mail.core.unsubscribeOf
 import com.xaytag.mail.core.suggest
 import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.inspectLink
@@ -108,6 +110,7 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
     var link by remember(mail.key) { mutableStateOf<LinkInfo?>(null) }
     link?.takeIf { !state.locked }?.let { LinkDialog(it) { link = null } }
     var original by remember(mail.key) { mutableStateOf(false) }
+    var leaving by remember(mail.key) { mutableStateOf(false) }
     var webFailed by remember(mail.key) { mutableStateOf(false) }
     val body = state.body
     var saving by rememberSaveable(mail.key) { mutableIntStateOf(-1) }
@@ -157,6 +160,12 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
                                         viewModel.move(listOf(mail), target)
                                     })
                                 }
+                            if (state.topics.on && mail.box == MailBox.INBOX) {
+                                DropdownMenuItem(text = { Text("Change category") }, onClick = {
+                                    moveMenu = false
+                                    viewModel.askAssign(listOf(mail))
+                                })
+                            }
                             if (dark && body?.html != null) {
                                 DropdownMenuItem(
                                     text = { Text(if (original) "Darken this mail" else "Show original colors") },
@@ -206,8 +215,22 @@ fun ReadScreen(mail: MailHeader, state: UiState, viewModel: MailViewModel, snack
                         }
                     }
                 }
-                if (body?.html != null && !images && !webFailed) {
-                    TextButton(onClick = { images = true }) { Text("Load remote images") }
+                // Nicht im Spam: eine Abmeldung verrät dort nur, dass die Adresse gelesen wird.
+                val leave = if (mail.box == MailBox.SPAM || mail.box == MailBox.SENT) null else unsubscribeOf(mail.listInfo)
+                Row {
+                    if (body?.html != null && !images && !webFailed) {
+                        TextButton(onClick = { images = true }) { Text("Load remote images") }
+                    }
+                    if (leave != null) {
+                        TextButton(onClick = { leaving = true }, enabled = !state.busy) { Text("Unsubscribe") }
+                    }
+                }
+                if (leaving && leave != null && !state.locked) {
+                    UnsubscribeDialog(mail, leave, state, { leaving = false }) {
+                        leaving = false
+                        if (leave.oneClick || leave.mail != null) viewModel.unsubscribe(mail)
+                        else link = leave.web?.let { inspectLink(it, null) }
+                    }
                 }
             }
             HorizontalDivider()
@@ -261,6 +284,27 @@ private fun LinkDialog(link: LinkInfo, onDone: () -> Unit) {
                 TextButton(onClick = onDone) { Text("Cancel") }
             }
         },
+    )
+}
+
+@Composable
+private fun UnsubscribeDialog(mail: MailHeader, way: Unsubscribe, state: UiState, onCancel: () -> Unit, onConfirm: () -> Unit) {
+    val web = way.web?.let { inspectLink(it, null).site }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Unsubscribe from ${mail.person}?") },
+        text = {
+            Text(
+                when {
+                    way.oneClick -> "The app tells $web to stop sending you this newsletter."
+                    way.mail != null -> "The app sends a mail from ${state.accounts.firstOrNull { it.id == mail.accountId }?.email} to " +
+                        way.mail.substringAfter(':').substringBefore('?') + "."
+                    else -> "This sender only offers a page in the browser."
+                } + " Only do this for senders you know. Move unknown ones to Spam instead.",
+            )
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(if (way.oneClick || way.mail != null) "Unsubscribe" else "Show link") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
     )
 }
 

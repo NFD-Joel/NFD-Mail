@@ -16,6 +16,7 @@ import com.xaytag.mail.core.Server
 import com.xaytag.mail.core.SortMode
 import com.xaytag.mail.core.SwipeAction
 import com.xaytag.mail.core.ThemeMode
+import com.xaytag.mail.core.TopicSettings
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -81,6 +82,21 @@ class AccountStore(context: Context) : AccountData {
     var compact: Boolean
         get() = prefs.getBoolean("compact", false)
         set(value) = prefs.edit().putBoolean("compact", value).apply()
+
+    var topics: TopicSettings
+        get() = runCatching {
+            val o = JSONObject(prefs.getString("topics", null) ?: return TopicSettings())
+            fun list(name: String) = o.getJSONArray(name).let { a -> (0 until a.length()).map { a.getString(it) } }
+            val rules = o.getJSONObject("rules")
+            TopicSettings(
+                o.getBoolean("on"), list("hidden").toSet(), list("custom"), rules.keys().asSequence().associateWith { rules.getString(it) },
+            )
+        }.getOrDefault(TopicSettings())
+        set(value) {
+            val o = JSONObject().put("on", value.on).put("hidden", JSONArray(value.hidden.toList()))
+                .put("custom", JSONArray(value.custom)).put("rules", JSONObject(value.rules))
+            prefs.edit().putString("topics", o.toString()).apply()
+        }
 
     fun signature(id: String): String = prefs.getString("signature:$id", null).orEmpty()
 
@@ -190,6 +206,7 @@ class AccountStore(context: Context) : AccountData {
                 key.category.box, o.optString("t"), o.optString("ta"),
                 if (o.has("m")) o.getString("m") else null,
                 o.optString("re").split(' ').filter { it.isNotEmpty() },
+                if (o.has("l")) o.getString("l") else null,
             )
         }
     }.getOrNull()
@@ -201,7 +218,7 @@ class AccountStore(context: Context) : AccountData {
             array.put(
                 JSONObject().put("v", it.uidValidity).put("u", it.uid).put("n", it.fromName).put("f", it.fromAddress)
                     .put("s", it.subject).put("d", it.dateMillis).put("r", it.read)
-                    .put("t", it.toName).put("ta", it.toAddress).putOpt("m", it.messageId)
+                    .put("t", it.toName).put("ta", it.toAddress).putOpt("m", it.messageId).putOpt("l", it.listInfo)
                     .put("re", it.references.joinToString(" ")),
             )
         }

@@ -103,6 +103,13 @@ fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
                     Switch(state.look.conversations, { viewModel.setLook(state.look.copy(conversations = it)) })
                 },
             )
+            ListItem(
+                modifier = Modifier.clickable { viewModel.show(Screen.Topics) },
+                headlineContent = { Text("Categories") },
+                supportingContent = {
+                    Text(if (state.topics.on) "On, ${state.topics.shown.size} shown" else "Off")
+                },
+            )
             Heading("Swipe gestures")
             SwipePicker("Swipe right", state.swipeRight) { viewModel.setSwipes(it, state.swipeLeft) }
             SwipePicker("Swipe left", state.swipeLeft) { viewModel.setSwipes(state.swipeRight, it) }
@@ -293,7 +300,7 @@ private fun server(host: String, port: String): Server {
 }
 
 @Composable
-private fun Heading(text: String) = Text(
+fun Heading(text: String) = Text(
     text, Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
     style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
 )

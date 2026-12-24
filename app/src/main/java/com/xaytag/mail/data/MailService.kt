@@ -13,6 +13,7 @@ import com.xaytag.mail.core.MailHeader
 import com.xaytag.mail.core.Security
 import com.xaytag.mail.core.Server
 import com.xaytag.mail.core.imapUserCandidates
+import com.xaytag.mail.core.listInfoOf
 import com.xaytag.mail.core.referenceIds
 import java.io.File
 import java.util.Date
@@ -183,13 +184,16 @@ class MailService(
             add(UIDFolder.FetchProfileItem.UID)
         })
         val validity = folder.uidValidity
-        val old = known.filter { it.uidValidity == validity && it.box == box && it.messageId != null }.associateBy { it.uid }
+        val old = known.filter { it.uidValidity == validity && it.box == box && it.messageId != null && it.listInfo != null }.associateBy { it.uid }
         val alive = messages.filterNot { it.isSet(Flags.Flag.DELETED) }
         val fresh = alive.filter { folder.getUID(it) !in old }
         if (fresh.isNotEmpty()) {
             folder.fetch(fresh.toTypedArray(), FetchProfile().apply {
                 add(FetchProfile.Item.ENVELOPE)
                 add("References")
+                add("List-Unsubscribe")
+                add("List-Unsubscribe-Post")
+                add("List-Id")
             })
         }
         return alive.map { message ->
@@ -215,6 +219,12 @@ class MailService(
                     runCatching { message.getHeader("References", " ") }.getOrNull(),
                     runCatching { (message as? IMAPMessage)?.inReplyTo }.getOrNull(),
                 ),
+                listInfo = runCatching {
+                    listInfoOf(
+                        message.getHeader("List-Unsubscribe", " "), message.getHeader("List-Unsubscribe-Post", " "),
+                        message.getHeader("List-Id", " "),
+                    )
+                }.getOrDefault(""),
             )
         }.reversed()
     }
