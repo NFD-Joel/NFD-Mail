@@ -35,24 +35,12 @@ https://github.com/NFD-Joel/NFD-Mail
 Obtainium meldet danach jede neue Version. Ohne Obtainium: APK unter **Releases** herunterladen.
 Jeder Push auf `main` baut eine neue Version, sobald der Signaturschlüssel hinterlegt ist.
 
-## Signaturschlüssel (einmalig, nötig für Releases)
+## Signaturschlüssel
 
-Android nimmt Updates nur an, wenn sie mit demselben Schlüssel signiert sind. Ohne hinterlegten Schlüssel baut und
-testet GitHub nur, veröffentlicht aber kein Release.
-
-```bash
-PW=$(openssl rand -hex 24)
-keytool -genkeypair -keystore ~/nfdmail.jks -storetype PKCS12 -alias nfdmail -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=NFD Mail" -storepass "$PW"
-echo "KEYSTORE_PASSWORD:"; echo "$PW"
-echo "KEYSTORE_B64:"; base64 -w0 ~/nfdmail.jks; echo
-```
-
-Im Repo unter Settings > Secrets and variables > Actions anlegen:
-
-- `KEYSTORE_B64`: der lange Block
-- `KEYSTORE_PASSWORD`: das ausgegebene Passwort
-
-`nfdmail.jks` und das Passwort sichern und nie ins Repo legen. Danach unter Actions > "APK bauen" neu starten.
+Android nimmt Updates nur an, wenn sie mit demselben Schlüssel signiert sind. Er liegt verschlüsselt in
+`signing/release.p12`, das Passwort dazu als Secret `KEYSTORE_PASSWORD_NEW` unter Settings > Secrets and variables >
+Actions. Das Passwort auch im Passwort-Manager aufheben: Ohne es gibt es keine Updates mehr. Ohne Secret baut und testet
+GitHub nur, veröffentlicht aber kein Release. Vor jedem Release wird der Fingerabdruck geprüft.
 
 ## Konten
 
