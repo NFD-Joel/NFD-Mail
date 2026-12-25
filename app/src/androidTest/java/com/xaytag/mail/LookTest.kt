@@ -174,14 +174,14 @@ class LookTest {
         val rows = mails.take(3).mapIndexed { i, m -> m to texts[i] }
         val cases = listOf(
             Triple(com.xaytag.mail.R.layout.widget_flat, 96, 2), Triple(com.xaytag.mail.R.layout.widget_flat, 120, 3), Triple(com.xaytag.mail.R.layout.widget_small, 180, 2),
-            Triple(com.xaytag.mail.R.layout.widget_small, 240, 3), Triple(com.xaytag.mail.R.layout.widget_large, 304, 3), Triple(com.xaytag.mail.R.layout.widget_small, 180, 0),
+            Triple(com.xaytag.mail.R.layout.widget_three, 206, 3), Triple(com.xaytag.mail.R.layout.widget_three, 224, 3), Triple(com.xaytag.mail.R.layout.widget_large, 304, 3), Triple(com.xaytag.mail.R.layout.widget_small, 180, 0),
         )
         for (night in listOf(false, true)) for (colored in listOf(true, false)) {
             val themed = context.createConfigurationContext(android.content.res.Configuration(context.resources.configuration).apply {
                 uiMode = if (night) android.content.res.Configuration.UI_MODE_NIGHT_YES else android.content.res.Configuration.UI_MODE_NIGHT_NO
             })
             val w = (360 * d).toInt()
-            val all = android.graphics.Bitmap.createBitmap(w + (24 * d).toInt(), (1240 * d).toInt(), android.graphics.Bitmap.Config.ARGB_8888)
+            val all = android.graphics.Bitmap.createBitmap(w + (24 * d).toInt(), (1440 * d).toInt(), android.graphics.Bitmap.Config.ARGB_8888)
             val canvas = android.graphics.Canvas(all).apply { drawColor(0xFF6E8796.toInt()) }
             var y = 12 * d
             inst.runOnMainSync {
@@ -194,6 +194,11 @@ class LookTest {
                     for (id in listOf(com.xaytag.mail.R.id.mail1, com.xaytag.mail.R.id.mail2, com.xaytag.mail.R.id.mail3).take(count)) {
                         val row = v.findViewById<android.view.View>(id)
                         assertTrue("Höhe $height: ${row.bottom / d}", row.bottom + v.paddingBottom / 2 <= h && row.height > 0)
+                    }
+                    if (layout == com.xaytag.mail.R.layout.widget_three) for (id in listOf(com.xaytag.mail.R.id.subject1, com.xaytag.mail.R.id.subject2, com.xaytag.mail.R.id.subject3)) {
+                        val line = v.findViewById<android.widget.TextView>(id)
+                        val box = line.parent as android.view.View
+                        assertTrue("Text abgeschnitten bei $height", line.height >= line.layout.height && line.bottom <= box.height && box.top >= 0)
                     }
                     canvas.save(); canvas.translate(12 * d, y); v.draw(canvas); canvas.restore()
                     y += h + 12 * d

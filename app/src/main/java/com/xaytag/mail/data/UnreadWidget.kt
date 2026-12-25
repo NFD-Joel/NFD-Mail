@@ -67,6 +67,8 @@ class UnreadWidget : AppWidgetProvider() {
         private val squares = intArrayOf(
             R.drawable.widget_teal, R.drawable.widget_orange, R.drawable.widget_violet, R.drawable.widget_green, R.drawable.widget_yellow, R.drawable.widget_red, R.drawable.widget_grey,
         )
+        /** Ab dieser Höhe in dp passen drei Karten. */
+        private const val THREE = 206
         private const val HOURLY = 1
         private const val NOW = 2
 
@@ -97,24 +99,27 @@ class UnreadWidget : AppWidgetProvider() {
             val hidden = !app.store.widgetDetails
             val rows = if (hidden) emptyList() else mails.map { it to app.bodies.preview(it)?.text.orEmpty() }
             val manager = AppWidgetManager.getInstance(app)
+            // Mit weniger Mails würden die Karten sonst riesig.
+            val medium = if (rows.size == 3) R.layout.widget_three else R.layout.widget_small
             ids.forEach { id ->
                 val views = if (Build.VERSION.SDK_INT >= 31) {
                     RemoteViews(mapOf(
                         SizeF(140f, 90f) to views(app, R.layout.widget_flat, total, rows.take(2)),
                         SizeF(140f, 108f) to views(app, R.layout.widget_flat, total, rows),
                         SizeF(140f, 176f) to views(app, R.layout.widget_small, total, rows.take(2)),
-                        SizeF(140f, 236f) to views(app, R.layout.widget_small, total, rows),
+                        SizeF(140f, THREE.toFloat()) to views(app, medium, total, rows),
                         SizeF(140f, 300f) to views(app, R.layout.widget_large, total, rows),
                     ))
                 } else {
                     val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
                     val layout = when {
                         height < 176 -> R.layout.widget_flat
-                        height < 300 -> R.layout.widget_small
+                        height < THREE -> R.layout.widget_small
+                        height < 300 -> medium
                         else -> R.layout.widget_large
                     }
                     // Ganz flach ist nur für zwei Zeilen Platz.
-                    views(app, layout, total, if (height in 1..107 || height in 176..235) rows.take(2) else rows)
+                    views(app, layout, total, if (height in 1..107 || height in 176 until THREE) rows.take(2) else rows)
                 }
                 manager.updateAppWidget(id, views)
             }
