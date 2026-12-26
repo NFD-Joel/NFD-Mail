@@ -48,5 +48,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk "NFD-Mail-0.12.${GITHUB_RUN_NUMBER}.apk"
-          gh release create "v0.12.${GITHUB_RUN_NUMBER}" "NFD-Mail-0.12.${GITHUB_RUN_NUMBER}.apk" --target "$GITHUB_SHA" --title "NFD Mail 0.12.${GITHUB_RUN_NUMBER}" --notes "Automatisch gebaut"
+          V=$(sed -n 's/.*versionName = "\([0-9.]*\)\.\$buildNumber".*/\1/p' app/build.gradle.kts)
+          cp app/build/outputs/apk/release/app-release.apk "NFD-Mail-${V}.${GITHUB_RUN_NUMBER}.apk"
+          gh release create "v${V}.${GITHUB_RUN_NUMBER}" "NFD-Mail-${V}.${GITHUB_RUN_NUMBER}.apk" --target "$GITHUB_SHA" --title "NFD Mail ${V}.${GITHUB_RUN_NUMBER}" --notes "Automatisch gebaut"
