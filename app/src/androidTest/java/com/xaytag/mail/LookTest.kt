@@ -143,6 +143,18 @@ class LookTest {
             obj("Reply"); obj("Forward"); obj("Delete"); obj("Archive")
             shot("10-read-$name")
         }
+        // Bilder: seitlich blättern, nach unten wischen schließt. Geladen wird hier nichts, die Geste ist dieselbe.
+        val images = listOf(Attachment(1, "one.jpg", "image/jpeg", 9), Attachment(2, "two.jpg", "image/jpeg", 9))
+        set(state(Look(ThemeMode.DARK), Screen.Images(mails[0], images, 0, Screen.Read(mails[0])), body))
+        obj("one.jpg")
+        val w = device.displayWidth
+        val h = device.displayHeight
+        device.swipe(w * 8 / 10, h / 2, w * 2 / 10, h / 2, 15)
+        obj("two.jpg")
+        device.swipe(w / 2, h * 65 / 100, w / 2, h * 30 / 100, 12)
+        Thread.sleep(700)
+        obj("two.jpg")
+        device.swipe(w / 2, h * 35 / 100, w / 2, h * 70 / 100, 12)
         tap("Reply")
         obj("New mail")
         shot("11-compose")
