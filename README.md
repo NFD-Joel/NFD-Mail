@@ -2,7 +2,7 @@
 
 Mail-Client für Android/GrapheneOS (ab Android 10). Keine Google-Dienste, kein Tracking, kein eigener Server.
 
-**Stand:** 0.12, frühe Testversion.
+**Stand:** 0.13, frühe Testversion.
 
 - App-Icon in 16 Farben, wählbar in den Einstellungen
 - Gemeinsamer Posteingang und ein eigener pro Konto
