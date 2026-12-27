@@ -36,7 +36,22 @@
         <activity
             android:name=".ui.AppActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
+            <!-- Aus anderen Apps: Bilder und Dateien teilen, Mailadressen antippen. Öffnet nur das Schreibfenster, gesendet wird nie von selbst. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SENDTO" />
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="mailto" />
+            </intent-filter>
         </activity>
 
         <!-- Ein Eintrag je Icon-Farbe, immer nur einer ist an. Namen nie ändern, sonst verschwindet das Icon vom Startbildschirm. -->

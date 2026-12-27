@@ -2,6 +2,8 @@ package com.xaytag.mail.ui
 
 import android.Manifest
 import android.content.Intent
+import android.net.MailTo
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -21,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.core.content.IntentCompat
 import com.xaytag.mail.AppTheme
 import com.xaytag.mail.core.Category
 import com.xaytag.mail.core.ThemeMode
@@ -37,10 +40,29 @@ class AppActivity : ComponentActivity() {
     }
 
     private fun follow(intent: Intent) {
+        // Aus der App-Übersicht kommt der alte Auftrag noch einmal.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         when (intent.action) {
             UnreadWidget.OPEN_UNREAD -> viewModel.openUnread()
             UnreadWidget.WRITE -> viewModel.composeFromWidget()
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> viewModel.composeShared(
+                to = intent.getStringArrayExtra(Intent.EXTRA_EMAIL).orEmpty().joinToString(", "),
+                subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty(),
+                text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty(),
+                uris = streams(intent),
+            )
+            Intent.ACTION_SENDTO, Intent.ACTION_VIEW -> intent.dataString?.let { link ->
+                val mail = runCatching { MailTo.parse(link) }.getOrNull() ?: return
+                viewModel.composeShared(mail.to.orEmpty(), mail.subject.orEmpty(), mail.body.orEmpty(), emptyList(), mail.cc.orEmpty())
+            }
         }
+    }
+
+    /** Nur Dateien, die eine andere App freigibt. Eigene Dateien darf niemand von außen anhängen lassen. */
+    private fun streams(intent: Intent): List<Uri> {
+        val all = if (intent.action == Intent.ACTION_SEND_MULTIPLE) IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+        else listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+        return all.filter { it.scheme == "content" && it.host?.startsWith(packageName) == false && it.userInfo == null }
     }
 
     /** Nach einem Abbruch nicht sofort wieder fragen, sondern auf den Knopf warten. */

@@ -65,6 +65,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import javax.mail.internet.AddressException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -237,6 +238,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Unfertige Mails, die sich öffnen, sobald das Schreibfenster frei ist. */
     private val waiting = ArrayDeque<Draft>()
+    private val restored = CompletableDeferred<Unit>()
 
     /** Zuletzt gelesene Mails, damit sie beim zweiten Mal sofort da sind. */
     private val bodies = object : LinkedHashMap<String, MailBody>(16, 0.75f, true) {
@@ -284,7 +286,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { s ->
                 s.copy(lists = rest.toMap().filterKeys { key -> s.accounts.any { it.id == key.accountId } } + s.lists)
             }
-            restoreDraft()
+            try { restoreDraft() } finally { restored.complete(Unit) }
             launch { accounts.forEach { loadPreviews(it.id) } }
             refresh()
             warm()
@@ -816,6 +818,29 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         val s = state.value
         startDraft(Draft(s.selected ?: s.accounts.firstOrNull()?.id ?: return))
     }
+
+    /** Aus einer anderen App. Eine angefangene Mail geht nicht verloren, sie kommt danach zurück. */
+    fun composeShared(to: String, subject: String, text: String, uris: List<Uri>, cc: String = "") {
+        val s = state.value
+        val account = s.selected ?: s.accounts.firstOrNull()?.id
+        if (account == null) {
+            _state.update { it.copy(notice = Notice("Add an account first")) }
+            return
+        }
+        action {
+            // Vorher räumt der Start noch alte Anhänge weg und würde die neuen mitnehmen.
+            restored.await()
+            val added = io { uris.map(files::import) }
+            state.value.draft?.let {
+                waiting.addFirst(it)
+                closeQuietly()
+            }
+            startDraft(Draft(account, to = to, cc = cc, subject = subject, text = text, files = added))
+            edit { it }
+        }
+    }
+
+    private fun closeQuietly() = _state.update { it.copy(screen = (it.screen as? Screen.Compose)?.from ?: it.screen, draft = null, draftStart = null, askSaveDraft = false) }
 
     fun reply(mail: MailHeader, body: MailBody, all: Boolean) {
         val account = account(mail.accountId) ?: return

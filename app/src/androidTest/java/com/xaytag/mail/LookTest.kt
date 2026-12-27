@@ -74,6 +74,7 @@ class LookTest {
     )
 
     private lateinit var model: MailViewModel
+    private lateinit var activity: AppActivity
 
     @Suppress("UNCHECKED_CAST")
     private fun set(s: UiState) {
@@ -83,7 +84,7 @@ class LookTest {
     }
 
     private fun run(work: () -> Unit) = ActivityScenario.launch(AppActivity::class.java).use { s ->
-        s.onActivity { model = ViewModelProvider(it)[MailViewModel::class.java] }
+        s.onActivity { activity = it; model = ViewModelProvider(it)[MailViewModel::class.java] }
         Thread.sleep(1500)
         work()
     }
@@ -98,6 +99,46 @@ class LookTest {
     private fun tap(text: String) {
         obj(text).click()
         device.waitForIdle()
+    }
+
+    /** Ein Bild aus einer anderen App landet als Anhang in einer neuen Mail, eigene Dateien nicht. */
+    @Test fun sharedPicture() = run {
+        val uri = context.contentResolver.insert(
+            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            android.content.ContentValues().apply { put("_display_name", "holiday.jpg"); put("mime_type", "image/jpeg") },
+        )!!
+        context.contentResolver.openOutputStream(uri)!!.use { it.write(ByteArray(5000)) }
+        set(state(Look(ThemeMode.LIGHT)))
+        val own = android.net.Uri.parse("content://com.xaytag.mail.files/opened/secret.pdf")
+        inst.runOnMainSync {
+            val i = android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).setType("image/*")
+                .putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, arrayListOf(uri, own))
+                .putExtra(android.content.Intent.EXTRA_TEXT, "Look at this").putExtra(android.content.Intent.EXTRA_EMAIL, arrayOf("maria@example.org"))
+            AppActivity::class.java.getDeclaredMethod("follow", android.content.Intent::class.java).apply { isAccessible = true }.invoke(activity, i)
+        }
+        obj("holiday.jpg")
+        shot("12-shared")
+        val draft = model.state.value.draft!!
+        assertEquals(listOf("holiday.jpg"), draft.files.map { it.name })
+        assertEquals(5000L, draft.files.single().size)
+        assertEquals("maria@example.org", draft.to)
+        assertTrue(draft.text.startsWith("Look at this"))
+        // Eine Mailadresse aus einer anderen App. Die angefangene Mail bleibt erhalten.
+        inst.runOnMainSync {
+            AppActivity::class.java.getDeclaredMethod("follow", android.content.Intent::class.java).apply { isAccessible = true }
+                .invoke(activity, android.content.Intent(android.content.Intent.ACTION_SENDTO, android.net.Uri.parse("mailto:chef@workshop.example?subject=Hello")))
+        }
+        repeat(40) { if (model.state.value.draft?.to != "chef@workshop.example") Thread.sleep(200) }
+        assertEquals("Hello", model.state.value.draft!!.subject)
+        inst.runOnMainSync { model.discardDraft() }
+        assertEquals("maria@example.org", model.state.value.draft!!.to)
+        inst.runOnMainSync { model.discardDraft() }
+        // Android bietet die App bei beidem an.
+        val pm = context.packageManager
+        for (i in listOf(android.content.Intent(android.content.Intent.ACTION_SEND).setType("image/jpeg"), android.content.Intent(android.content.Intent.ACTION_SENDTO, android.net.Uri.parse("mailto:")))) {
+            assertTrue(pm.queryIntentActivities(i, 0).any { it.activityInfo.packageName == context.packageName })
+        }
+        context.contentResolver.delete(uri, null, null)
     }
 
     @Test fun inbox() = run {
