@@ -247,5 +247,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+
+        <!-- Kacheln für die Schnelleinstellungen -->
+        <service
+            android:name=".data.WriteTile"
+            android:exported="true"
+            android:icon="@drawable/edit"
+            android:label="New mail"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
