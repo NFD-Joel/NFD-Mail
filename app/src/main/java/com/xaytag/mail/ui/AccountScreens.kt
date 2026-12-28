@@ -133,6 +133,8 @@ fun SettingsScreen(state: UiState, viewModel: MailViewModel, snackbar: SnackbarH
                     },
                 )
             }
+            Heading("Quick settings tiles")
+            TileList(viewModel::tell)
             Heading("Security")
             val confirm = LocalConfirmOwner.current
             ListItem(
