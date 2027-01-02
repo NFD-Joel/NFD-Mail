@@ -22,7 +22,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import com.xaytag.mail.AppTheme
 import com.xaytag.mail.core.Category
@@ -34,14 +36,24 @@ class AppActivity : ComponentActivity() {
     private val viewModel: MailViewModel by viewModels()
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    /** Besuch aus einer anderen App, die etwas geteilt hat: Danach geht es mit einem Schritt dorthin zurück. */
+    private enum class Visit { NONE, WAITING, WRITING, SENT }
+    private var visit by mutableStateOf(Visit.NONE)
+    private fun leave() {
+        visit = Visit.NONE
+        moveTaskToBack(true)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        visit = Visit.NONE
         follow(intent)
     }
 
     private fun follow(intent: Intent) {
         // Aus der App-Übersicht kommt der alte Auftrag noch einmal.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        if (intent.action in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, Intent.ACTION_SENDTO, Intent.ACTION_VIEW)) visit = Visit.WAITING
         when (intent.action) {
             UnreadWidget.OPEN_UNREAD -> viewModel.openUnread()
             UnreadWidget.WRITE -> viewModel.composeFromWidget()
@@ -89,6 +101,7 @@ class AppActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        visit = Visit.NONE
         viewModel.asleep()
         super.onStop()
     }
@@ -155,6 +168,13 @@ class AppActivity : ComponentActivity() {
                 val atRoot = (state.screen == Screen.Inbox && state.category == Category.INBOX && state.picked.isEmpty() && state.query.isEmpty() && state.topic == null) ||
                     (state.screen == Screen.AddAccount && state.accounts.isEmpty())
                 BackHandler(enabled = !atRoot) { viewModel.back() }
+                val writing = state.screen is Screen.Compose || state.screen is Screen.Images
+                LaunchedEffect(writing, visit) {
+                    if (visit == Visit.WAITING && writing) visit = Visit.WRITING
+                    // Nach dem Abschicken bleibt die App offen, damit "Undo" erreichbar ist. Ein Schritt zurück genügt dann.
+                    else if (visit == Visit.WRITING && !writing) if (viewModel.sent) visit = Visit.SENT else leave()
+                }
+                BackHandler(enabled = visit == Visit.SENT && !writing) { leave() }
 
                 when (val screen = state.screen) {
                     Screen.Inbox -> InboxScreen(state, viewModel, snackbar, memory)
