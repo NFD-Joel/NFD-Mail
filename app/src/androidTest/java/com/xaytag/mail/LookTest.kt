@@ -134,8 +134,8 @@ class LookTest {
         assertEquals("maria@example.org", model.state.value.draft!!.to)
         inst.runOnMainSync { model.discardDraft() }
         // Erledigt: Die App tritt zurück, davor lag die andere.
-        repeat(40) { if (device.currentPackageName == context.packageName) Thread.sleep(200) }
-        assertTrue(device.currentPackageName != context.packageName)
+        repeat(40) { if (activity.hasWindowFocus()) Thread.sleep(200) }
+        assertTrue(!activity.hasWindowFocus())
         // Android bietet die App bei beidem an.
         val pm = context.packageManager
         for (i in listOf(android.content.Intent(android.content.Intent.ACTION_SEND).setType("image/jpeg"), android.content.Intent(android.content.Intent.ACTION_SENDTO, android.net.Uri.parse("mailto:")))) {
