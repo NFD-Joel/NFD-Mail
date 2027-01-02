@@ -948,7 +948,12 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         upload(account, draft, send = false)
     }
 
+    /** Die zuletzt geschlossene Mail wurde abgeschickt. Dann zeigt der Posteingang noch kurz "Undo". */
+    var sent = false
+        private set
+
     fun discardDraft() {
+        sent = false
         val draft = state.value.draft ?: return
         closeCompose(draft)
         action {
@@ -975,6 +980,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     /** Schließt das Schreibfenster sofort. Alles Weitere läuft im Hintergrund, auch wenn man die App verlässt. */
     private fun upload(account: Account, draft: Draft, send: Boolean) {
         if (state.value.busy) return
+        sent = send
         val pendingSave = autosave
         draft.replaces?.let { old ->
             moved += old.key
