@@ -1,0 +1,9 @@
+
+com.xaytag.mail.LookTest:.....
+com.xaytag.mail.TilesTest:.
+
+Time: 101.039
+
+OK (6 tests)
+
+
